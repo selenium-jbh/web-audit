@@ -2,14 +2,15 @@
 # -*- coding: utf-8 -*-
 """Web Audit 扫描引擎。
 
-默认行为是只读的被动扫描：仅发送 GET 请求，不提交表单、不执行攻击载荷、
-不修改目标数据。可选的 --active 模式也只做两类低影响探测（参数回显与开放
-重定向），不会注入可执行脚本。
+默认行为是只读的被动扫描：仅发送 GET 请求与一次 OPTIONS 方法探测，不提交表单、
+不执行攻击载荷、不修改目标数据。可选的 --active 模式只做低影响探测（编码回显、
+数据库报错回显与开放重定向），不会注入可执行脚本，也不执行写操作。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
+import html as _html
 import json
 import re
 import secrets
@@ -90,6 +91,27 @@ DEBUG_PATTERNS = [
 
 SESSION_COOKIE_RE = re.compile(r"(?i)(sess|sid|token|auth|jwt|login|remember|csrf|xsrf)")
 
+SQL_ERROR_PATTERNS = [
+    re.compile(r"SQLSTATE\[[A-Z0-9]+\]"),
+    re.compile(r"You have an error in your SQL syntax", re.I),
+    re.compile(r"\bORA-\d{5}\b"),
+    re.compile(r"Microsoft OLE DB Provider", re.I),
+    re.compile(r"Unclosed quotation mark after the character string", re.I),
+    re.compile(r"Incorrect syntax near", re.I),
+    re.compile(r"quoted string not properly terminated", re.I),
+    re.compile(r"unterminated quoted string", re.I),
+    re.compile(r"syntax error at or near", re.I),
+    re.compile(r"mysql_fetch_(?:array|assoc|row)|mysqli?_error\(", re.I),
+    re.compile(r"PSQLException|NpgsqlException|SqlException", re.I),
+    re.compile(r"SQLite3?::?(?:SQLException|Error)", re.I),
+]
+
+JS_ENDPOINT_RE = re.compile(
+    r"""["'`]((?:https?://[^"'`\s]+)?/(?:api|rest|graphql|gql|v\d+|auth|oauth|admin|internal|service|"""
+    r"""user|account|order|payment|upload|files?|download)[A-Za-z0-9_\-./?=&%{}:]{0,140})["'`]""",
+    re.I,
+)
+
 
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "-", str(text).upper()).strip("-")
@@ -114,11 +136,16 @@ class AuditEngine:
         self.final_url = ""
         self._target = ""
         self._analyzed = False
+        self._sitemap_loaded = False
         self._secret_findings = 0
         self._secret_keys: set[str] = set()
         self._debug_hits: dict[str, dict] = {}
         self._map_checked: set[str] = set()
         self._map_fetches = 0
+        self._sitemaps: list[str] = []
+        self._sitemap_links: list[str] = []
+        self._cookie_samples: list[tuple[str, str]] = []
+        self._js_endpoints: dict[str, str] = {}
         for m in missing:
             self.error(f"规则文件加载失败：{m}")
 
@@ -239,6 +266,10 @@ class AuditEngine:
             return False
         return True
 
+    def _capture_cookies(self, url: str, res: FetchResult) -> None:
+        for raw in header_values(res.headers, "Set-Cookie"):
+            self._cookie_samples.append((url, raw))
+
     def _fetch_follow(self, url: str, allow_adopt: bool = False, max_hops: int = 6) -> FetchResult:
         cur = url
         chain: list[tuple[str, int, str]] = []
@@ -247,6 +278,7 @@ class AuditEngine:
             ext = Path(urllib.parse.urlsplit(cur).path).suffix.lower()
             limit = JS_MAX_BYTES if ext in (".js", ".mjs") else PAGE_MAX_BYTES
             res = self.http.request(cur, max_bytes=limit)
+            self._capture_cookies(cur, res)
             res.redirect_chain = list(chain)
             last = res
             if res.error:
@@ -316,7 +348,7 @@ class AuditEngine:
         kind = classify_response(res)
         text = ""
         parser: PageParser | None = None
-        if kind in ("html", "js", "text"):
+        if kind in ("html", "js", "css", "text"):
             if text_override is not None:
                 text = text_override
                 res.text_cache = text
@@ -353,7 +385,23 @@ class AuditEngine:
         self.emit(f"正在连接 {target}")
         entry = self._fetch_follow(target, allow_adopt=True)
         if entry.status == 0:
-            raise TargetUnreachable(f"目标无法访问：{entry.error or '未知错误'}")
+            err = entry.error or "未知错误"
+            if "TLS 证书校验失败" in err:
+                self.final_url = target
+                self.report.final_url = target
+                self.add(
+                    "SEC-TLS-CERT", "TLS 证书校验失败（不受信任或与域名不匹配）", "high", "传输安全", target,
+                    "浏览器会拒绝信任该连接，用户可能被迫忽略警告；这也意味着攻击者有机会实施中间人攻击，读取或篡改流量。",
+                    "部署由受信任 CA 签发且域名匹配的证书，完整配置证书链，并设置证书到期监控与自动续期。",
+                    evidence=f"连接目标时 TLS 校验失败：{err}；未继续抓取页面。测试环境可使用 --insecure 后重试。",
+                    confidence="高",
+                )
+                self.note(
+                    "TLS 证书校验失败，因此未继续抓取页面。请检查证书与域名配置；"
+                    "在获得确认的测试环境中可使用 --insecure（GUI 勾选“忽略 TLS 证书错误”）继续扫描。"
+                )
+                return
+            raise TargetUnreachable(f"目标无法访问：{err}")
         self._record_redirects(entry.redirect_chain)
         if entry.status in REDIRECT_CODES:
             loc = header_lookup(entry.headers, "Location") or "未知"
@@ -378,7 +426,9 @@ class AuditEngine:
         else:
             self._stage("HTTPS 可用性检查", self._check_https_availability, self.final_url)
         self._stage("robots.txt 检查", self._check_robots, self.final_url)
+        self._stage("Sitemap 检查", self._load_sitemaps, self.final_url)
         self._stage("页面抓取", self._crawl, entry_doc)
+        self._stage("HTTP 方法检查", self._check_options, self.final_url)
         if self.cfg.scan_paths:
             self._stage("常见敏感文件检查", self._scan_sensitive_paths, self.final_url)
         if self.cfg.cors_probe:
@@ -392,22 +442,38 @@ class AuditEngine:
         seen: set[str] = set()
         js_urls: list[str] = []
         js_seen: set[str] = set()
+        css_urls: list[str] = []
+        css_seen: set[str] = set()
         if entry_doc is not None:
             seen.add(entry_doc.url)
+
+        def enqueue_page(link: str, depth: int) -> None:
+            if link in queued or link in seen or len(queue) >= 1000:
+                return
+            if not self._should_crawl(link):
+                return
+            queued.add(link)
+            queue.append((link, depth))
 
         def collect(doc: Document | None, next_depth: int) -> None:
             if doc is None or doc.parser is None:
                 return
             if next_depth <= self.cfg.max_depth:
                 for link in doc.parser.links:
-                    if link in queued or link in seen:
+                    enqueue_page(link, next_depth)
+                # GET 表单的 action 通常也是可浏览的页面；密码表单和写操作提交不做自动提交
+                for form in doc.parser.forms:
+                    if str(form.get("method") or "GET").upper() != "GET" or form.get("has_password"):
                         continue
-                    if not self._should_crawl(link):
+                    raw_action = str(form.get("action_raw") or "").strip()
+                    if raw_action.lower().startswith(("javascript:", "data:")):
                         continue
-                    if len(queue) >= 1000:
-                        break
-                    queued.add(link)
-                    queue.append((link, next_depth))
+                    action_url = normalize_url(doc.url, raw_action) if raw_action else None
+                    if action_url and action_url != doc.url:
+                        enqueue_page(action_url, next_depth)
+                for _kind, tag, resource_url in doc.parser.resources:
+                    if tag == "iframe":
+                        enqueue_page(resource_url, next_depth)
             for script in doc.parser.scripts:
                 src = script.get("src") or ""
                 if not src or src in js_seen:
@@ -417,9 +483,20 @@ class AuditEngine:
                 if self.in_scope(src):
                     js_seen.add(src)
                     js_urls.append(src)
+            for sheet in getattr(doc.parser, "stylesheets", []) or []:
+                css_url = str(sheet.get("url") or "")
+                if not css_url or css_url in css_seen:
+                    continue
+                if len(css_urls) >= self.cfg.max_css:
+                    break
+                if self.in_scope(css_url):
+                    css_seen.add(css_url)
+                    css_urls.append(css_url)
 
         if entry_doc is not None and entry_doc.kind == "html":
             collect(entry_doc, 1)
+        for link in self._sitemap_links:
+            enqueue_page(link, 1)
 
         while queue:
             if self.report.pages_scanned >= self.cfg.max_pages:
@@ -441,8 +518,12 @@ class AuditEngine:
             if res.status == 429:
                 self.note("目标返回 429（请求过多），已提前停止页面抓取。")
                 break
+            existing_before = self._docs_by_url.get(res.final_url or url)
             doc = self._add_doc(res)
             if doc is None:
+                continue
+            seen.add(doc.url)
+            if existing_before is not None:
                 continue
             if doc.kind == "html":
                 self.emit(f"页面 {res.status}: {doc.url}")
@@ -464,6 +545,29 @@ class AuditEngine:
                 continue
             self._add_doc(res)
             fetched += 1
+
+        css_fetched = 0
+        idx = 0
+        while idx < len(css_urls) and css_fetched < self.cfg.max_css:
+            css_url = css_urls[idx]
+            idx += 1
+            if self.http.requests >= self.cfg.max_requests:
+                break
+            res = self._fetch_follow(css_url)
+            if res.error:
+                self.error(f"CSS 请求失败（{css_url}）：{res.error}")
+                continue
+            self._record_redirects(res.redirect_chain)
+            if res.status in REDIRECT_CODES or res.status >= 400:
+                continue
+            doc = self._add_doc(res)
+            css_fetched += 1
+            if doc is not None and doc.kind == "css":
+                for imp in re.findall(r"""@import\s+(?:url\(\s*)?['"]?([^'")\s;]+)""", doc.text, re.I):
+                    imp_url = normalize_url(doc.url, imp)
+                    if imp_url and imp_url not in css_seen and len(css_urls) < self.cfg.max_css and self.in_scope(imp_url):
+                        css_seen.add(imp_url)
+                        css_urls.append(imp_url)
 
     # ------------------------------------------------------------------
     # 传输层检查
@@ -640,6 +744,12 @@ class AuditEngine:
             m = re.match(r"\s*Disallow:\s*(\S+)", line, re.I)
             if m:
                 lines.append(m.group(1))
+                continue
+            ms = re.match(r"\s*Sitemap:\s*(\S+)", line, re.I)
+            if ms:
+                sm = normalize_url(origin + "/robots.txt", _html.unescape(ms.group(1)))
+                if sm and self.in_scope(sm) and sm not in self._sitemaps:
+                    self._sitemaps.append(sm)
         hits: list[str] = []
         for item in lines:
             if item in hits:
@@ -658,6 +768,88 @@ class AuditEngine:
                 "不要在 robots.txt 中列出敏感路径；通过认证、网络访问控制和服务端权限保护这些资源；必要时把 robots.txt 作为独立的静态文件管理。",
                 evidence="敏感 Disallow 条目：\n" + "\n".join(f"- {h}" for h in hits[:10]),
                 confidence="中",
+            )
+
+    def _load_sitemaps(self, url: str) -> None:
+        if self._sitemap_loaded:
+            return
+        self._sitemap_loaded = True
+        origin = origin_of(url)
+        queue: deque[str] = deque(self._sitemaps)
+        fallback = origin + "/sitemap.xml"
+        if fallback not in queue:
+            queue.append(fallback)
+        seen: set[str] = set()
+        fetched = 0
+        while queue and fetched < 5:
+            sitemap_url = queue.popleft()
+            if sitemap_url in seen or not self.in_scope(sitemap_url):
+                continue
+            seen.add(sitemap_url)
+            if self.http.requests >= self.cfg.max_requests:
+                break
+            res = self.http.request(sitemap_url, max_bytes=512_000)
+            fetched += 1
+            if res.error:
+                continue
+            if res.status == 429:
+                self.note("目标返回 429（请求过多），已停止 Sitemap 读取。")
+                break
+            if res.status != 200:
+                continue
+            ct = (res.content_type or "").lower()
+            if "html" in ct:
+                continue
+            text = decode_body(res.body, ct)
+            locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text, re.I)
+            if "<sitemapindex" in text.lower():
+                for loc in locs[:10]:
+                    loc_url = normalize_url(sitemap_url, _html.unescape(loc))
+                    if loc_url and self.in_scope(loc_url) and loc_url not in seen and len(queue) < 20:
+                        queue.append(loc_url)
+                continue
+            for loc in locs:
+                loc_url = normalize_url(sitemap_url, _html.unescape(loc))
+                if not loc_url or loc_url in self._sitemap_links:
+                    continue
+                if self._should_crawl(loc_url):
+                    self._sitemap_links.append(loc_url)
+                if len(self._sitemap_links) >= 150:
+                    break
+            if len(self._sitemap_links) >= 150:
+                break
+        if self._sitemap_links:
+            self.emit(f"Sitemap 提供了 {len(self._sitemap_links)} 个页面线索")
+
+    def _check_options(self, url: str) -> None:
+        origin = origin_of(url)
+        res = self.http.request(origin + "/", method="OPTIONS", max_bytes=16_000, read_body=False)
+        if res.error or not res.status:
+            return
+        if res.status == 429:
+            self.note("目标返回 429（请求过多），已停止 HTTP 方法检查。")
+            return
+        allow = header_lookup(res.headers, "Allow").strip()
+        if not allow:
+            return
+        methods = sorted({m.strip().upper() for m in re.split(r"[,\s]+", allow) if m.strip()})
+        if "TRACE" in methods:
+            self.add(
+                "SEC-OPTIONS-TRACE", "服务器允许 HTTP TRACE 方法", "low", "传输安全", origin + "/",
+                "TRACE 会回显请求内容；与旧浏览器或跨域配置缺陷结合时可能形成跨站追踪（XST），并可能泄露 Cookie 等敏感请求头。",
+                "在 Web 服务器中禁用 TRACE（Apache：TraceEnable off；IIS：关闭 TRACE 谓词；Nginx 默认不启用），只保留业务需要的方法。",
+                evidence=f"OPTIONS / → HTTP {res.status}；Allow: {allow}", confidence="中",
+            )
+        risky = sorted(set(methods) & {
+            "PUT", "DELETE", "PATCH", "PROPFIND", "COPY", "MOVE", "MKCOL", "LOCK", "UNLOCK",
+        })
+        if risky:
+            self.add(
+                "SEC-OPTIONS-WRITE", "Allow 响应列出了可写/扩展 HTTP 方法", "low", "安全配置", origin + "/",
+                "如果这些方法被服务器实际启用且缺少认证/授权，攻击者可能修改、覆盖或删除资源；需要结合业务配置确认。",
+                "只启用业务必要的 HTTP 方法；对写方法强制认证与授权，并可在反向代理/WAF 层限制不必要的方法。",
+                evidence=f"OPTIONS / → HTTP {res.status}；Allow: {allow}；涉及方法：{', '.join(risky)}",
+                confidence="低",
             )
 
     def _match_path_rule(self, rule: dict, res: FetchResult) -> bool:
@@ -713,7 +905,7 @@ class AuditEngine:
                     continue
             if not self._match_path_rule(rule, res):
                 continue
-            rule_id = "SEC-PATH-" + _slug(path.strip("/").replace("/", "-"))
+            rule_id = str(rule.get("rule_id") or ("SEC-PATH-" + _slug(path.strip("/").replace("/", "-"))))
             self.add(
                 rule_id, str(rule.get("title") or f"敏感路径可公开访问：{path}"),
                 str(rule.get("severity") or "medium"), str(rule.get("category") or "敏感文件暴露"),
@@ -856,10 +1048,10 @@ class AuditEngine:
             r"revoke|unsubscribe|deactivate|cancel|drop|checkout|purchase|subscribe|pay|payment|transfer|"
             r"withdraw|deposit|reset|password|passwd|pwd|email|token|api[_-]?key|session|auth|action|cmd|exec)"
         )
-        candidates: list[tuple[str, str]] = []
+        candidates: list[tuple[str, str, str]] = []
         seen_keys: set[tuple[str, str, str]] = set()
         for u in urls:
-            if not self.in_scope(u):
+            if not self.in_scope(u) or not self._should_crawl(u):
                 continue
             parts = urllib.parse.urlsplit(u)
             if not parts.query:
@@ -875,48 +1067,130 @@ class AuditEngine:
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
-                candidates.append((u, name))
-                if len(candidates) >= 6:
+                candidates.append((u, name, value))
+                if len(candidates) >= 8:
                     break
-            if len(candidates) >= 6:
+            if len(candidates) >= 8:
                 break
         if not candidates:
             return
 
         spent = 0
-        max_spent = 12
-        for page_url, name in candidates:
-            if spent >= max_spent or self.http.requests >= self.cfg.max_requests:
-                break
-            marker = "wa" + secrets.token_hex(4)
-            test_url = self._replace_query_param(page_url, name, marker)
-            res = self.http.request(test_url, max_bytes=300_000)
-            spent += 1
-            if res.status == 429:
-                self.note("目标返回 429（请求过多），已停止主动探测。")
-                break
-            if not res.error and res.status == 200 and res.body:
-                ct = (res.content_type or "").lower()
-                body_text = res.decoded_text()
-                idx = body_text.find(marker)
-                if idx >= 0 and ("html" in ct or "<html" in body_text[:1000].lower()):
-                    start = max(0, idx - 70)
-                    snippet = compact(body_text[start: idx + len(marker) + 70], 220)
-                    self.add(
-                        "SEC-REFLECT", "URL 参数值在 HTML 响应中原样回显（需人工确认 XSS）", "low", "输入处理", test_url,
-                        "如果回显位置没有按 HTML 上下文进行编码，攻击者可构造链接注入脚本，造成反射型 XSS。",
-                        "对输出进行上下文相关的编码（HTML/属性/JS/URL）；使用自动转义模板并开启严格 CSP；人工验证 < > \" ' 等字符是否被正确转义。",
-                        evidence=f"参数 {name} 的值 {marker} 出现在响应中；片段：{snippet}",
-                        confidence="低", key=name,
-                    )
+        max_spent = 32
+        baseline_cache: dict[str, str] = {}
 
-            if spent < max_spent and self.http.requests < self.cfg.max_requests:
+        def budget_left() -> bool:
+            return spent < max_spent and self.http.requests < self.cfg.max_requests
+
+        def stop_for_rate_limit() -> None:
+            self.note("目标返回 429（请求过多），已停止主动探测。")
+
+        for page_url, name, original_value in candidates:
+            if not budget_left():
+                break
+            baseline_text = ""
+            baseline_doc = self._docs_by_url.get(page_url)
+            if baseline_doc is not None and baseline_doc.res.status:
+                baseline_text = baseline_doc.text or baseline_doc.res.decoded_text()
+            elif page_url in baseline_cache:
+                baseline_text = baseline_cache[page_url]
+            elif budget_left():
+                baseline_res = self.http.request(page_url, max_bytes=300_000)
+                spent += 1
+                if baseline_res.status == 429:
+                    stop_for_rate_limit()
+                    break
+                if not baseline_res.error and baseline_res.body:
+                    baseline_text = decode_body(
+                        baseline_res.body,
+                        baseline_res.content_type or header_lookup(baseline_res.headers, "Content-Type"),
+                    )
+                    baseline_cache[page_url] = baseline_text
+
+            # 1) 无脚本 HTML 注入探测：使用惰性自定义标签，仅观察是否原样回显
+            if budget_left():
+                token = secrets.token_hex(4)
+                marker_value = f'wa{token}<wa-probe x="{token}">'
+                marker_token = f"wa{token}"
+                test_url = self._replace_query_param(page_url, name, marker_value)
+                res = self.http.request(test_url, max_bytes=300_000)
+                spent += 1
+                if res.status == 429:
+                    stop_for_rate_limit()
+                    break
+                if not res.error and res.body and res.status not in (401, 403, 406):
+                    body_text = res.decoded_text()
+                    ct = (res.content_type or "").lower()
+                    is_html = "html" in ct or body_text[:500].lstrip().lower().startswith(("<!doctype html", "<html"))
+                    if is_html:
+                        raw_idx = body_text.find("<wa-probe")
+                        if raw_idx >= 0:
+                            snippet = compact(body_text[max(0, raw_idx - 80): raw_idx + 140], 240)
+                            self.add(
+                                "SEC-XSS-SUSPECT",
+                                "URL 参数在 HTML 中未经编码直接回显（疑似反射型 XSS）", "medium", "输入处理",
+                                test_url,
+                                "如果回显位置没有按 HTML 上下文进行编码，攻击者可构造链接注入脚本或 HTML，造成反射型 XSS、页面篡改或钓鱼。",
+                                "对输出进行上下文相关的编码（HTML/属性/JS/URL）；使用自动转义模板并开启严格 CSP；人工验证 < > \" ' 等字符在对应上下文中是否被正确转义。",
+                                evidence=(
+                                    f"参数 {name} 的无脚本探测标记（<wa-probe …>）原样出现在响应 HTML 中（未执行任何脚本）；"
+                                    f"片段：{snippet}"
+                                ),
+                                confidence="中", key=name,
+                            )
+                        elif marker_token in body_text:
+                            idx = body_text.find(marker_token)
+                            snippet = compact(body_text[max(0, idx - 70): idx + len(marker_token) + 70], 220)
+                            self.add(
+                                "SEC-REFLECT",
+                                "URL 参数值在 HTML 响应中回显（需人工确认 XSS）", "low", "输入处理", test_url,
+                                "参数值出现在响应 HTML 中；若所在上下文没有正确编码，可能造成反射型 XSS。",
+                                "对输出进行上下文相关的编码（HTML/属性/JS/URL）；使用自动转义模板并开启严格 CSP；人工验证特殊字符是否被正确转义。",
+                                evidence=f"参数 {name} 的随机标记出现于响应中；片段：{snippet}",
+                                confidence="低", key=name,
+                            )
+
+            # 2) 数据库报错回显探测：仅在原值后追加一个单引号，不执行写操作
+            if baseline_text and budget_left():
+                sql_value = (original_value or "1") + "'"
+                sql_url = self._replace_query_param(page_url, name, sql_value)
+                res3 = self.http.request(sql_url, max_bytes=300_000)
+                spent += 1
+                if res3.status == 429:
+                    stop_for_rate_limit()
+                    break
+                if not res3.error and res3.body and res3.status not in (401, 403, 406):
+                    ct3 = (res3.content_type or "").lower()
+                    if any(t in ct3 for t in ("html", "json", "text", "xml")) or not ct3:
+                        text3 = decode_body(
+                            res3.body, res3.content_type or header_lookup(res3.headers, "Content-Type")
+                        )
+                        for pattern in SQL_ERROR_PATTERNS:
+                            match = pattern.search(text3)
+                            if match and not pattern.search(baseline_text):
+                                start = max(0, match.start() - 80)
+                                snippet = compact(text3[start: match.end() + 140], 240)
+                                self.add(
+                                    "SEC-SQL-ERROR", "URL 参数触发数据库报错，疑似 SQL 注入", "high",
+                                    "注入风险", sql_url,
+                                    "如果参数被直接拼接进 SQL 查询，攻击者可构造查询读取、篡改或删除数据库中的数据；实际可利用程度需人工验证。",
+                                    "使用参数化查询/预编译语句，避免拼接 SQL；对输入做类型与白名单校验；数据库账号最小权限；生产环境关闭详细数据库错误回显。",
+                                    evidence=(
+                                        f"参数 {name} 追加单引号后命中数据库报错特征（{pattern.pattern[:70]}），"
+                                        f"原响应中未出现该特征；片段：{snippet}"
+                                    ),
+                                    confidence="中", key=name,
+                                )
+                                break
+
+            # 3) 开放重定向探测：只观察 Location，不跟随到站外
+            if budget_left():
                 evil_value = f"https://{REDIRECT_PROBE_DOMAIN}/"
                 redirect_test_url = self._replace_query_param(page_url, name, evil_value)
                 res2 = self.http.request(redirect_test_url, max_bytes=64_000)
                 spent += 1
                 if res2.status == 429:
-                    self.note("目标返回 429（请求过多），已停止主动探测。")
+                    stop_for_rate_limit()
                     break
                 if not res2.error and res2.status in REDIRECT_CODES:
                     loc = header_lookup(res2.headers, "Location").strip()
@@ -950,6 +1224,8 @@ class AuditEngine:
         for doc in self.docs:
             if doc.kind == "html":
                 self._analyze_page(doc)
+            elif doc.kind == "css":
+                self._analyze_css(doc)
             elif doc.kind == "text":
                 self._check_debug_patterns(doc)
         self._analyze_debug_findings()
@@ -960,6 +1236,8 @@ class AuditEngine:
         self._analyze_cookies()
         if header_doc is not None and header_doc.res.status:
             self._analyze_headers(header_doc)
+            self._analyze_header_coverage()
+        self._analyze_login_cache()
 
     # -------------------------- 响应头 --------------------------
     def _analyze_headers(self, doc: Document) -> None:
@@ -1093,31 +1371,156 @@ class AuditEngine:
                 evidence="；".join(tech), confidence="中",
             )
 
+    def _analyze_header_coverage(self) -> None:
+        """主页面响应头齐全时，继续检查其它 HTML 页面是否保持一致。"""
+        main = self._header_doc
+        if main is None:
+            return
+        main_headers = main.res.headers
+        docs = [
+            d for d in self.docs
+            if d.kind == "html" and d is not main and d.res.status and 200 <= d.res.status < 400
+        ]
+        if not docs:
+            return
+
+        def hget(headers, name: str) -> str:
+            return header_lookup(headers, name).strip()
+
+        def has_frame_protection(headers) -> bool:
+            csp = hget(headers, "Content-Security-Policy")
+            return bool(hget(headers, "X-Frame-Options")) or bool(
+                re.search(r"(?i)frame-ancestors\s+[^;]+", csp)
+            )
+
+        def emit(rule_id: str, label: str, missing: list[str], severity: str,
+                 impact: str, remediation: str) -> None:
+            if not missing:
+                return
+            evidence = f"以下页面缺少 {label}（共 {len(missing)} 个）：\n" + "\n".join(
+                f"- {u}" for u in missing[:8]
+            )
+            if len(missing) > 8:
+                evidence += f"\n- … 其余 {len(missing) - 8} 个"
+            self.add(
+                f"{rule_id}-PAGES", f"部分页面缺少 {label}（{len(missing)} 个页面）", severity,
+                "响应头安全配置", missing[0], impact, remediation,
+                evidence=evidence, confidence="高",
+            )
+
+        if hget(main_headers, "Content-Security-Policy"):
+            missing = [d.url for d in docs if not hget(d.res.headers, "Content-Security-Policy")]
+            emit(
+                "SEC-CSP-MISSING", "Content-Security-Policy（CSP）响应头", missing, "medium",
+                "部分页面未配置 CSP；这些页面一旦存在 XSS 或第三方脚本被入侵，浏览器会执行任意来源的脚本。",
+                "为全站所有 HTML 响应统一配置 CSP，至少保证 default-src / script-src 策略一致；可先用 Report-Only 验证再强制执行。",
+            )
+        if has_frame_protection(main_headers):
+            missing = [d.url for d in docs if not has_frame_protection(d.res.headers)]
+            emit(
+                "SEC-CLICKJACKING", "点击劫持防护（X-Frame-Options / CSP frame-ancestors）", missing, "medium",
+                "部分页面未设置点击劫持防护，可被第三方站点通过 iframe 嵌入并诱导已登录用户点击。",
+                "为全站响应统一添加 X-Frame-Options 或 CSP frame-ancestors。",
+            )
+        if hget(main_headers, "X-Content-Type-Options").lower() == "nosniff":
+            missing = [
+                d.url for d in docs
+                if hget(d.res.headers, "X-Content-Type-Options").lower() != "nosniff"
+            ]
+            emit(
+                "SEC-XCTO", "X-Content-Type-Options: nosniff 响应头", missing, "low",
+                "部分响应未设置 nosniff，浏览器可能对响应做 MIME 嗅探，把非脚本内容当作脚本执行。",
+                "为全站所有响应统一设置 X-Content-Type-Options: nosniff，并为上传文件返回正确的 Content-Type。",
+            )
+        if hget(main_headers, "Referrer-Policy"):
+            missing = [d.url for d in docs if not hget(d.res.headers, "Referrer-Policy")]
+            emit(
+                "SEC-REFERRER-MISSING", "Referrer-Policy 响应头", missing, "low",
+                "部分页面未设置 Referrer-Policy，跳转到外部站点时可能通过 Referer 泄露完整 URL 与其中的敏感参数。",
+                "为全站统一设置 Referrer-Policy: strict-origin-when-cross-origin 或更严格的策略。",
+            )
+        if (
+            urllib.parse.urlsplit(main.url).scheme == "https"
+            and hget(main_headers, "Strict-Transport-Security")
+        ):
+            missing = [
+                d.url for d in docs
+                if urllib.parse.urlsplit(d.url).scheme == "https"
+                and not hget(d.res.headers, "Strict-Transport-Security")
+            ]
+            emit(
+                "SEC-HSTS-MISSING", "Strict-Transport-Security（HSTS）响应头", missing, "low",
+                "部分 HTTPS 页面未返回 HSTS，访问这些页面时可能发生协议降级攻击。",
+                "为全站 HTTPS 响应统一添加 HSTS，并根据子域 HTTPS 情况设置 max-age 与 includeSubDomains。",
+            )
+        if hget(main_headers, "Permissions-Policy"):
+            missing = [d.url for d in docs if not hget(d.res.headers, "Permissions-Policy")]
+            emit(
+                "SEC-PERMISSIONS-MISSING", "Permissions-Policy 响应头", missing, "info",
+                "部分页面未声明 Permissions-Policy，浏览器能力（摄像头、麦克风、定位等）的限制不一致。",
+                "为全站统一配置 Permissions-Policy，只向必要的来源开放敏感浏览器能力。",
+            )
+
+    def _analyze_login_cache(self) -> None:
+        urls: list[str] = []
+        for doc in self.docs:
+            if doc.kind != "html" or doc.parser is None or not doc.res.status or doc.res.status >= 400:
+                continue
+            if not any(form.get("has_password") for form in doc.parser.forms):
+                continue
+            if "no-store" in header_lookup(doc.res.headers, "Cache-Control").lower():
+                continue
+            if doc.url not in urls:
+                urls.append(doc.url)
+        if not urls:
+            return
+        evidence = "包含密码输入框但未设置 Cache-Control: no-store 的页面：\n" + "\n".join(
+            f"- {u}" for u in urls[:8]
+        )
+        if len(urls) > 8:
+            evidence += f"\n- … 其余 {len(urls) - 8} 个"
+        self.add(
+            "SEC-LOGIN-CACHE", f"包含登录表单的页面未设置 Cache-Control: no-store（{len(urls)} 个页面）",
+            "low", "缓存与隐私", urls[0],
+            "登录页或账户页面可能被浏览器与中间缓存保存；在共享终端上可能通过后退或缓存恢复页面，泄露账号信息或页面状态。",
+            "对登录页和账户相关页面设置 Cache-Control: no-store（必要时配合 Pragma: no-cache），避免敏感页面被缓存。",
+            evidence=evidence, confidence="中",
+        )
+
     # -------------------------- Cookie --------------------------
     def _analyze_cookies(self) -> None:
         hits: dict[str, list[dict]] = {}
+        samples: list[tuple[str, str]] = list(self._cookie_samples)
         for doc in self.docs:
-            is_https = urllib.parse.urlsplit(doc.url).scheme == "https"
             for raw in header_values(doc.res.headers, "Set-Cookie"):
-                first = raw.split(";", 1)[0].strip()
-                if "=" not in first:
-                    continue
-                name = first.split("=", 1)[0].strip()
-                if not name:
-                    continue
-                attrs = [a.strip().lower() for a in raw.split(";")[1:]]
-                if any(a.startswith("max-age=") and a.split("=", 1)[1].strip() == "0" for a in attrs):
-                    continue
-                hits.setdefault(name, []).append({
-                    "secure": any(a == "secure" for a in attrs),
-                    "httponly": any(a == "httponly" for a in attrs),
-                    "samesite": next((a.split("=", 1)[1].strip() for a in attrs if a.startswith("samesite=")), ""),
-                    "has_samesite": any(a.startswith("samesite") for a in attrs),
-                    "https": is_https,
-                })
+                samples.append((doc.url, raw))
+        handled: set[tuple[str, str]] = set()
+        for sample_url, raw in samples:
+            if (sample_url, raw) in handled:
+                continue
+            handled.add((sample_url, raw))
+            is_https = urllib.parse.urlsplit(sample_url).scheme == "https"
+            first = raw.split(";", 1)[0].strip()
+            if "=" not in first:
+                continue
+            name = first.split("=", 1)[0].strip()
+            if not name:
+                continue
+            attrs = [a.strip().lower() for a in raw.split(";")[1:]]
+            if any(a.startswith("max-age=") and a.split("=", 1)[1].strip() == "0" for a in attrs):
+                continue
+            hits.setdefault(name, []).append({
+                "secure": any(a == "secure" for a in attrs),
+                "httponly": any(a == "httponly" for a in attrs),
+                "samesite": next((a.split("=", 1)[1].strip() for a in attrs if a.startswith("samesite=")), ""),
+                "has_samesite": any(a.startswith("samesite") for a in attrs),
+                "https": is_https,
+            })
         if not hits:
             return
-        location = (self.main_doc.url if self.main_doc is not None else self.docs[0].url)
+        location = self.main_doc.url if self.main_doc is not None else (
+            self.docs[0].url if self.docs else (self.final_url or self.report.target)
+        )
 
         no_secure = sorted(n for n, hs in hits.items() if any(h["https"] and not h["secure"] for h in hs))
         no_httponly = sorted(n for n, hs in hits.items() if any(not h["httponly"] for h in hs))
@@ -1220,6 +1623,58 @@ class AuditEngine:
                 "SEC-MIXED-CONTENT-PASSIVE", "HTTPS 页面引用了 HTTP 被动资源", "low", "传输安全", doc.url,
                 "图片、音视频等被动资源经 HTTP 加载可能被替换或监听，造成内容篡改与隐私泄露，同时浏览器会显示混合内容警告。",
                 "将被动资源改为 HTTPS 地址，或使用 CSP 的 upgrade-insecure-requests。",
+                evidence=f"被动内容 {len(passive)} 项：\n{combine(passive)}", confidence="高",
+            )
+
+    def _analyze_css(self, doc: Document) -> None:
+        if doc.kind != "css" or not doc.text:
+            return
+        if urllib.parse.urlsplit(doc.url).scheme != "https":
+            return
+        text = re.sub(r"/\*.*?\*/", "", doc.text, flags=re.S)
+        import_re = re.compile(r"@import\s+(?:url\(\s*)?['\"]?([^'\")\s;]+)", re.I)
+        active: list[str] = []
+        passive: list[str] = []
+        seen_urls: set[str] = set()
+        for m in import_re.finditer(text):
+            u = normalize_url(doc.url, m.group(1))
+            if u and urllib.parse.urlsplit(u).scheme == "http" and u not in seen_urls:
+                seen_urls.add(u)
+                active.append(f"@import: {u}")
+        text_without_imports = import_re.sub("", text)
+        for m in re.finditer(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", text_without_imports, re.I):
+            raw = m.group(1).strip()
+            if not raw or raw.startswith(("data:", "#", "blob:")):
+                continue
+            u = normalize_url(doc.url, raw)
+            if u and urllib.parse.urlsplit(u).scheme == "http" and u not in seen_urls:
+                seen_urls.add(u)
+                passive.append(f"url(): {u}")
+        if not active and not passive:
+            return
+
+        def combine(items: list[str], limit: int = 8) -> str:
+            lines = [f"- {x}" for x in items[:limit]]
+            if len(items) > limit:
+                lines.append(f"- … 其余 {len(items) - limit} 项")
+            return "\n".join(lines)
+
+        if active:
+            evidence = f"主动内容 {len(active)} 项：\n{combine(active)}"
+            if passive:
+                evidence += f"\n被动内容 {len(passive)} 项：\n{combine(passive)}"
+            self.add(
+                "SEC-CSS-MIXED-ACTIVE", "HTTPS CSS 文件中引用了不安全的 HTTP 资源（混合内容）", "medium",
+                "传输安全", doc.url,
+                "通过 HTTPS 加载的 CSS 中引用的 HTTP 样式或资源可能被中间人篡改，造成页面样式被替换或内容注入。",
+                "将 CSS 中 @import 与 url() 引用的资源全部改为 HTTPS 或相对地址；启用 CSP 的 upgrade-insecure-requests。",
+                evidence=evidence, confidence="高",
+            )
+        else:
+            self.add(
+                "SEC-CSS-MIXED-PASSIVE", "HTTPS CSS 文件中引用了 HTTP 被动资源", "low", "传输安全", doc.url,
+                "通过 HTTPS 加载的 CSS 中引用的 HTTP 图片、字体等资源可能被替换或监听，造成内容篡改与隐私泄露。",
+                "将 CSS 中的 url() 资源改为 HTTPS 地址，或使用 CSP 的 upgrade-insecure-requests。",
                 evidence=f"被动内容 {len(passive)} 项：\n{combine(passive)}", confidence="高",
             )
 
@@ -1379,10 +1834,49 @@ class AuditEngine:
             )
 
     # -------------------------- JS / 组件 / 其它 --------------------------
+    def _collect_js_endpoints(self, text: str, source: str) -> None:
+        if not text:
+            return
+        for m in JS_ENDPOINT_RE.finditer(text):
+            raw = m.group(1).strip()
+            if not raw:
+                continue
+            if re.match(r"(?i)^https?://", raw):
+                normalized = normalize_url(raw, raw)
+                if not normalized or not self.in_scope(normalized):
+                    continue
+                parts = urllib.parse.urlsplit(normalized)
+                key = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
+            else:
+                parts = urllib.parse.urlsplit(raw)
+                key = urllib.parse.urlunsplit(("", "", parts.path or raw, parts.query, ""))
+            if len(key) > 180 or key == "/":
+                continue
+            if key not in self._js_endpoints:
+                self._js_endpoints[key] = source
+
+    def _report_js_endpoints(self) -> None:
+        if not self._js_endpoints:
+            return
+        items = sorted(self._js_endpoints.items())[:12]
+        total = len(self._js_endpoints)
+        lines = [f"- {path}  ← {source}" for path, source in items]
+        if total > len(items):
+            lines.append(f"- … 其余 {total - len(items)} 个")
+        self.add(
+            "SEC-JS-ENDPOINTS", f"前端 JS 中出现了 {total} 个接口路径线索", "info", "信息收集",
+            items[0][1],
+            "这些路径暴露了前端调用的接口结构；若接口缺少认证、授权或速率限制，可能成为越权、数据泄露或注入测试的入口。",
+            "仅在前端暴露必要接口，移除调试与内部路径；为所有接口统一做认证、对象级授权、输入校验与速率限制，并结合人工 API 测试确认。",
+            evidence="从 JS/内联脚本中提取到的接口路径线索（供人工复核，不构成漏洞结论）：\n" + "\n".join(lines),
+            confidence="低", dedupe_key="js-endpoints",
+        )
+
     def _analyze_javascript(self) -> None:
         for doc in self.docs:
             if doc.kind == "js" and doc.text:
                 self._scan_text_for_secrets(doc.text, f"JS 文件 {doc.url}", doc.url)
+                self._collect_js_endpoints(doc.text, doc.url)
         for doc in self.docs:
             if doc.kind == "html" and doc.parser is not None:
                 count = 0
@@ -1395,8 +1889,11 @@ class AuditEngine:
                     count += 1
                     if count > 30:
                         break
-                    self._scan_text_for_secrets(text, f"内联脚本（{doc.url}）", doc.url + "（内联脚本）")
+                    inline_label = doc.url + "（内联脚本）"
+                    self._scan_text_for_secrets(text, f"内联脚本（{doc.url}）", inline_label)
+                    self._collect_js_endpoints(text, inline_label)
         self._analyze_source_maps()
+        self._report_js_endpoints()
 
     def _scan_text_for_secrets(self, text: str, source_label: str, location: str) -> None:
         if not text or self._secret_findings >= 25:
@@ -1434,7 +1931,7 @@ class AuditEngine:
     def _analyze_source_maps(self) -> None:
         map_re = re.compile(r"sourceMappingURL\s*=\s*([^\s*'\"`]+)")
         for doc in self.docs:
-            if doc.kind != "js" or not doc.text:
+            if doc.kind not in ("js", "css") or not doc.text:
                 continue
             found: list[str] = []
             for m in map_re.finditer(doc.text):
@@ -1447,7 +1944,7 @@ class AuditEngine:
                     continue
                 if self.cfg.har:
                     self.add(
-                        "SEC-SOURCEMAP-HAR", "JS 中声明了 Source Map 映射（离线模式未验证可访问性）", "info",
+                        "SEC-SOURCEMAP-HAR", "JS/CSS 中声明了 Source Map 映射（离线模式未验证可访问性）", "info",
                         "信息泄露", doc.url,
                         "若 Source Map 文件被部署到线上，攻击者可以还原前端源码、内部接口与注释。",
                         "生产构建关闭 sourcemap 输出或不部署 .map 文件；如确需调试，请限制访问并移除 sourceMappingURL 注释。",
@@ -1523,8 +2020,9 @@ class AuditEngine:
                 for kind, tag, ref in doc.parser.resources:
                     if tag.startswith("link"):
                         consider_all(ref, "url", ref)
-            elif doc.kind == "js":
-                consider_all(doc.text[:3000], "banner", f"{doc.url}（JS 文件）")
+            elif doc.kind in ("js", "css"):
+                label = "JS" if doc.kind == "js" else "CSS"
+                consider_all(doc.text[:3000], "banner", f"{doc.url}（{label} 文件）")
                 consider_all(doc.url, "url", doc.url)
 
         vuln_groups: dict[tuple[str, str, str], dict] = {}
@@ -1605,14 +2103,17 @@ class AuditEngine:
             )
 
     def _analyze_sri(self) -> None:
-        third_party: dict[str, str] = {}
+        third_party: dict[str, tuple[str, str]] = {}
         for doc in self.docs:
             if doc.kind != "html" or doc.parser is None:
                 continue
             page_host = host_of(doc.url)
+            candidates: list[tuple[str, dict, str]] = []
             for script in doc.parser.scripts:
-                src = str(script.get("src") or "")
-                attrs = script.get("attrs") or {}
+                candidates.append((str(script.get("src") or ""), script.get("attrs") or {}, "脚本"))
+            for sheet in getattr(doc.parser, "stylesheets", []) or []:
+                candidates.append((str(sheet.get("url") or ""), sheet.get("attrs") or {}, "样式"))
+            for src, attrs, kind in candidates:
                 if not src:
                     continue
                 h = host_of(src)
@@ -1622,18 +2123,20 @@ class AuditEngine:
                     continue
                 if attrs.get("integrity"):
                     continue
-                third_party.setdefault(src, doc.url)
+                third_party.setdefault(src, (doc.url, kind))
         if not third_party:
             return
-        sample = "\n".join(f"- {url}" for url in list(third_party.keys())[:8])
+        sample = "\n".join(
+            f"- [{kind}] {url}" for url, (_page, kind) in list(third_party.items())[:8]
+        )
         if len(third_party) > 8:
             sample += f"\n- … 其余 {len(third_party) - 8} 个"
         self.add(
-            "SEC-SRI-MISSING", f"第三方脚本缺少 Subresource Integrity（SRI）校验（{len(third_party)} 个）", "low",
-            "供应链安全", self.main_doc.url if self.main_doc is not None else "站点页面",
-            "如果第三方 CDN 被入侵或域名劫持，未做完整性校验的脚本会被浏览器直接执行，攻击者可控制站点页面并窃取用户数据。",
-            "为第三方脚本固定版本并添加 integrity 与 crossorigin 属性；若无法使用 SRI，优先自行托管脚本并限制其权限与更新流程。",
-            evidence=f"检测到外部脚本未设置 integrity 属性：\n{sample}", confidence="高",
+            "SEC-SRI-MISSING", f"第三方脚本/样式缺少 Subresource Integrity（SRI）校验（{len(third_party)} 个）",
+            "low", "供应链安全", self.main_doc.url if self.main_doc is not None else "站点页面",
+            "如果第三方 CDN 被入侵或域名劫持，未做完整性校验的脚本或样式会被浏览器直接加载，攻击者可控制页面表现或执行恶意脚本并窃取用户数据。",
+            "为第三方脚本与样式固定版本并添加 integrity 与 crossorigin 属性；若条件不允许使用 SRI，优先自行托管资源并限制其权限与更新流程。",
+            evidence=f"检测到外部资源未设置 integrity 属性：\n{sample}", confidence="高",
         )
 
     # -------------------------- HAR --------------------------
@@ -1750,6 +2253,7 @@ class AuditEngine:
             "subdomains": bool(self.cfg.subdomains),
             "max_pages": self.cfg.max_pages,
             "max_requests": self.cfg.max_requests,
+            "max_css": self.cfg.max_css,
             "insecure_tls": bool(self.cfg.insecure),
         })
         if not rep.fatal_error and not rep.findings:

@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="web_audit.py",
         description=(
-            f"{APP_NAME} {VERSION} — 本地 Web 安全体检工具。默认只读扫描：只发送 GET 请求，"
+            f"{APP_NAME} {VERSION} — 本地 Web 安全体检工具。默认只读扫描：仅使用 GET 请求与一次 OPTIONS 方法探测，"
             "定位风险位置、说明危害并给出修复建议。"
         ),
         epilog=(
@@ -74,16 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("target", nargs="?", help="目标网址（例如 https://example.com）")
     parser.add_argument("--har", metavar="FILE", help="离线分析浏览器导出的 HAR 文件（全程不访问网络）")
-    parser.add_argument("--active", action="store_true", help="启用低影响主动探测：参数回显与开放重定向")
+    parser.add_argument("--active", action="store_true",
+                        help="启用低影响主动探测（编码回显 / 数据库报错回显 / 开放重定向）")
     parser.add_argument("--cookie", default="", help="附加 Cookie 请求头，用于扫描需要登录的页面")
     parser.add_argument("--header", action="append", default=[], metavar="'Name: Value'",
                         help="附加请求头，可重复使用")
     parser.add_argument("--proxy", default=None, help="HTTP(S) 代理，例如 http://127.0.0.1:8080")
     parser.add_argument("--insecure", action="store_true", help="忽略 TLS 证书校验错误（自签名测试环境）")
     parser.add_argument("--subdomains", action="store_true", help="允许抓取同一根域名下的子域名")
-    parser.add_argument("--max-pages", type=int, default=30, help="最多抓取的 HTML 页面数（默认 30）")
+    parser.add_argument("--max-pages", type=int, default=50, help="最多抓取的 HTML 页面数（默认 50）")
     parser.add_argument("--max-depth", type=int, default=2, help="链接抓取深度（默认 2）")
-    parser.add_argument("--max-requests", type=int, default=400, help="最大请求数（默认 400）")
+    parser.add_argument("--max-requests", type=int, default=600, help="最大请求数（默认 600）")
+    parser.add_argument("--max-css", type=int, default=8, help="最多抓取的 CSS 文件数（默认 8）")
     parser.add_argument("--delay", type=float, default=0.2, help="请求间隔秒数（默认 0.2）")
     parser.add_argument("--timeout", type=float, default=10.0, help="单次请求超时秒数（默认 10）")
     parser.add_argument("--no-paths", action="store_true", help="跳过常见敏感文件探测")
@@ -171,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         max_pages=max(1, args.max_pages),
         max_depth=max(0, args.max_depth),
         max_requests=max(1, args.max_requests),
+        max_css=max(0, args.max_css),
         delay=max(0.0, args.delay),
         timeout=max(1.0, args.timeout),
         cookie=args.cookie or "",

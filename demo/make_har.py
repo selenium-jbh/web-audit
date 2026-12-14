@@ -93,6 +93,8 @@ SYNTHETIC_HTML = """<!DOCTYPE html>
   <meta name="generator" content="SynthCMS 9.0">
   <title>Synthetic Account</title>
   <link rel="stylesheet" href="http://cdn.example.invalid/site.css">
+  <link rel="stylesheet" href="/static/site.css">
+  <link rel="stylesheet" href="https://cdn.example.invalid/third.css">
   <script src="https://cdn.example.invalid/third-party.js"></script>
   <script src="https://shop.example.invalid/static/app.js"></script>
   <script src="/static/jquery-3.2.1.min.js"></script>
@@ -122,6 +124,13 @@ SYNTHETIC_JS = (
     "/*! jQuery v3.2.1 | (c) JS Foundation */\n"
     "//# sourceMappingURL=app.js.map\n"
     "var token = 'synthetic_secret_value';\n"
+    'var endpoint = "/api/orders";\n'
+)
+
+SYNTHETIC_CSS = (
+    '@import url("http://cdn.example.invalid/theme.css");\n'
+    'body { background: url("http://cdn.example.invalid/bg.png"); }\n'
+    "/*# sourceMappingURL=site.css.map */\n"
 )
 
 SYNTHETIC_HTML_HEADERS = [
@@ -149,6 +158,11 @@ def synthetic_entries() -> list[dict]:
             "https://shop.example.invalid/static/app.js", 200,
             [("Content-Type", "application/javascript; charset=utf-8")],
             SYNTHETIC_JS.encode("utf-8"), "application/javascript",
+        ),
+        new_entry(
+            "https://shop.example.invalid/static/site.css", 200,
+            [("Content-Type", "text/css; charset=utf-8")],
+            SYNTHETIC_CSS.encode("utf-8"), "text/css",
         ),
         new_entry(
             "https://shop.example.invalid/api/error", 500,

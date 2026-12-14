@@ -323,11 +323,12 @@ def render_html_report(report: AuditReport) -> str:
         static_notes.append("本报告为离线 HAR 分析：工具没有向任何站点发起网络请求，TLS、CORS、敏感文件、"
                             "Source Map 可访问性等在线探测未执行，结论仅基于 HAR 录制内容。")
     else:
-        static_notes.append("在线扫描默认只发送 GET 请求（以及为验证 HTTP→HTTPS 跳转而发起的只读探测），"
-                            "不提交表单、不执行攻击载荷、不修改目标数据。")
+        static_notes.append("在线扫描默认只使用 GET 请求与一次 OPTIONS 方法探测（用于查看 Allow 响应头），"
+                            "不发送 TRACE/PUT/DELETE/PATCH，不提交表单、不执行攻击载荷、不修改目标数据。")
         if report.meta.get("active_probe"):
-            static_notes.append("已启用低影响主动探测：仅替换 GET 参数值来检查“参数回显”和“开放重定向”，"
-                                "未注入可执行脚本。")
+            static_notes.append("已启用低影响主动探测（最多 8 个参数、32 次 GET）：惰性标签编码回显、"
+                                "单引号数据库报错回显与开放重定向检查；不注入可执行脚本，不做写操作，"
+                                "开放重定向只读取 Location 响应头、不跟随到站外。")
     static_notes.append("抓取范围限于目标主机（可选包含同一根域名的子域名），单线程并遵守请求间隔；不会扫描站外主机。")
     static_notes.append("未覆盖登录后深度业务逻辑、权限越权、SQL 注入/命令注入等需要人工验证或主动利用的问题；"
                         "可在授权范围内通过 Cookie/请求头提供会话后扩大覆盖。")

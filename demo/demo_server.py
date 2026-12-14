@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import html
 import os
 import sys
 import urllib.parse
@@ -49,6 +50,7 @@ INDEX_HTML = """<!DOCTYPE html>
     <li><a href="/api/user">用户 API</a></li>
     <li><a href="/uploads/">上传目录</a></li>
     <li><a href="/debug">调试接口</a></li>
+    <li><a href="/cookie-redirect">登录后跳转（Cookie 演示）</a></li>
     <li><a href="https://external.example.invalid/docs" target="_blank">外部文档</a></li>
   </ul>
   <form method="POST" action="/account/update">
@@ -247,7 +249,52 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, BOOTSTRAP_CSS, "text/css; charset=utf-8")
             return
         if path == "/robots.txt":
-            self._send(200, ROBOTS_TXT, "text/plain; charset=utf-8")
+            host = self.headers.get("Host") or f"{HOST}:{PORT}"
+            self._send(200, ROBOTS_TXT + f"Sitemap: http://{host}/sitemap.xml\n", "text/plain; charset=utf-8")
+            return
+        if path == "/sitemap.xml":
+            host = self.headers.get("Host") or f"{HOST}:{PORT}"
+            base = f"http://{host}"
+            body = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                f"<url><loc>{base}/about.html</loc></url>"
+                f"<url><loc>{base}/login.html</loc></url>"
+                "</urlset>"
+            )
+            self._send(200, body, "application/xml; charset=utf-8")
+            return
+        if path == "/cookie-redirect":
+            self._send(302, "", "text/plain; charset=utf-8", extra_headers=[
+                ("Location", "/products.html"),
+                ("Set-Cookie", "AUTHTOKEN=demo-cookie-123; Path=/"),
+            ])
+            return
+        if path == "/about.html":
+            self._send(200, (
+                "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>关于 Demo</title></head>"
+                "<body><h1>关于 Demo</h1>"
+                "<p>这个页面只出现在 sitemap.xml 中，用于验证 Sitemap 发现能力。</p>"
+                "<form method='GET' action='/search'><input name='q' value='shoes'><button>搜索</button></form>"
+                "<ul><li><a href='/product.php?id=1'>热门商品</a></li><li><a href='/'>返回首页</a></li></ul>"
+                "</body></html>"
+            ))
+            return
+        if path == "/product.php":
+            pid = query.get("id", ["1"])[0]
+            if "'" in pid:
+                self._send(500, (
+                    "<!DOCTYPE html><html><head><title>数据库错误</title></head><body>"
+                    "<h1>Database Error</h1><p>You have an error in your SQL syntax; check the manual that "
+                    "corresponds to your MySQL server version for the right syntax to use near '' at line 1</p>"
+                    "</body></html>"
+                ))
+                return
+            safe_pid = html.escape(pid, quote=True)
+            self._send(200, (
+                f"<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>商品 {safe_pid}</title></head>"
+                f"<body><h1>商品 #{safe_pid}</h1><p><a href='/'>返回首页</a></p></body></html>"
+            ))
             return
         if path == "/.git/HEAD":
             self._send(200, GIT_HEAD, "text/plain; charset=utf-8")
@@ -303,6 +350,51 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/META-INF/MANIFEST.MF":
             self._send(200, MANIFEST_MF, "text/plain; charset=utf-8")
             return
+        if path == "/.env.production":
+            self._send(200, "DB_HOST=127.0.0.1\nDB_PASSWORD=demo_prod_secret\nJWT_SECRET=demo_jwt_secret\n", "text/plain; charset=utf-8")
+            return
+        if path == "/.env.bak":
+            self._send(200, "DB_USER=demo\nDB_PASSWORD=demo_old_secret\n", "text/plain; charset=utf-8")
+            return
+        if path == "/.git-credentials":
+            self._send(200, "https://demo-user:demo-pass@example.invalid/repo.git\n", "text/plain; charset=utf-8")
+            return
+        if path == "/id_rsa":
+            self._send(200, "-----BEGIN OPENSSH PRIVATE KEY-----\nDEMO-KEY-NOT-REAL\n-----END OPENSSH PRIVATE KEY-----\n", "text/plain; charset=utf-8")
+            return
+        if path == "/wp-config.php.bak":
+            self._send(200, "<?php\ndefine('DB_NAME', 'demo');\ndefine('DB_USER', 'demo');\ndefine('DB_PASSWORD', 'demo_secret');\n", "text/plain; charset=utf-8")
+            return
+        if path == "/appsettings.json":
+            self._send(200, '{"Logging":{"LogLevel":{"Default":"Information"}},"ConnectionStrings":{"Default":"Server=demo;User Id=demo;Password=demo"}}', "application/json; charset=utf-8")
+            return
+        if path == "/web.config":
+            self._send(200, '<?xml version="1.0"?><configuration><connectionStrings><add name="demo" connectionString="Server=demo;Database=demo;User Id=demo;Password=demo" /></connectionStrings><system.web /></configuration>', "application/xml; charset=utf-8")
+            return
+        if path == "/Dockerfile":
+            self._send(200, "FROM python:3.12-slim\nWORKDIR /app\nCOPY . .\nCMD [\"python\", \"app.py\"]\n", "text/plain; charset=utf-8")
+            return
+        if path == "/docker-compose.yml":
+            self._send(200, "services:\n  web:\n    image: nginx:1.25\n    ports:\n      - '80:80'\n", "text/plain; charset=utf-8")
+            return
+        if path == "/backup.rar":
+            self._send(200, b"Rar!\x1a\x07\x00" + b"demo backup placeholder", "application/vnd.rar")
+            return
+        if path == "/backup.7z":
+            self._send(200, b"7z\xbc\xaf\x27\x1c" + b"demo backup placeholder", "application/x-7z-compressed")
+            return
+        if path == "/dump.sql":
+            self._send(200, "-- MySQL dump\nCREATE TABLE orders (id INT);\nINSERT INTO orders VALUES (1);\n", "application/sql")
+            return
+        if path == "/actuator/heapdump":
+            self._send(200, b"JAVA PROFILE 1.0.2\x00" + b"demo heapdump placeholder" + b"\x00" * 64, "application/octet-stream")
+            return
+        if path == "/h2-console":
+            self._send(200, "<!DOCTYPE html><html><head><title>H2 Console</title></head><body><h1>H2 Console</h1></body></html>")
+            return
+        if path == "/manager/html":
+            self._send(200, "<!DOCTYPE html><html><head><title>Tomcat Web Application Manager</title></head><body><h1>Tomcat Web Application Manager</h1></body></html>")
+            return
         if path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
             return
@@ -310,8 +402,17 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET  # noqa: N815
 
+    def do_OPTIONS(self):  # noqa: N802
+        self._send(
+            200, "", "text/plain; charset=utf-8",
+            extra_headers=[("Allow", "GET, HEAD, POST, PUT, DELETE, OPTIONS, TRACE")],
+        )
+
+    def do_TRACE(self):  # noqa: N802
+        self._send(200, "TRACE demo", "text/plain; charset=utf-8")
+
     def do_POST(self):  # noqa: N802
-        # 演示端点不保存任何数据，确保扫描器（默认只发 GET）不会改变站点状态
+        # 演示端点不保存任何数据，确保扫描器（只读请求）不会改变站点状态
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(min(length, 1_000_000))

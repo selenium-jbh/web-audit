@@ -110,5 +110,17 @@
       "impact": "AngularJS 1.x 已于 2022 年 1 月结束支持，不再获得安全更新；新发现的漏洞可能不会修复，长期使用会累积风险。",
       "remediation": "规划迁移到受支持的框架版本；迁移前严格限制不可信输入进入模板表达式，并配置严格的 CSP 以降低 XSS 影响。"
     }
+  },
+  {
+    "name": "Vue.js",
+    "url_regex": "(?i)vue(?:[-.]v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?))?(?:\\.runtime)?(?:\\.global)?(?:\\.prod)?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bVue(?:\\.js)?\\s+v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)",
+    "vulnerabilities": [],
+    "eol": {
+      "below": "3.0.0",
+      "title": "Vue.js 2.x 已停止安全维护",
+      "impact": "Vue.js 2.x 已于 2023 年 12 月 31 日结束生命周期，不再获得安全更新；长期使用会累积未修复漏洞的风险。",
+      "remediation": "规划迁移到 Vue 3；迁移前避免把不可信内容作为模板使用，并配置严格 CSP 以降低 XSS 影响。"
+    }
   }
 ]

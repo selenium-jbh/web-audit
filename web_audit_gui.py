@@ -85,8 +85,8 @@ class AuditApp(tk.Tk):
         self._build_bottom()
         self._append_log("Web Audit 已就绪。输入网址后点击“开始体检”，扫描在本机执行。", "ok")
         self._append_log(
-            "默认只读：只发送 GET 请求，不提交表单、不执行攻击载荷；"
-            "勾选“低影响主动探测”后额外检查参数回显与开放重定向。",
+            "默认只读：仅使用 GET 请求与一次 OPTIONS 方法探测，不提交表单、不执行攻击载荷；"
+            "勾选“低影响主动探测”后额外进行编码回显、数据库报错回显与开放重定向的低影响探测。",
             "dim",
         )
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -192,9 +192,9 @@ class AuditApp(tk.Tk):
 
         options = tk.Frame(inner, bg=CARD)
         options.grid(row=3, column=0, sticky="ew", pady=(10, 4))
-        self.max_pages_var = tk.StringVar(value="30")
+        self.max_pages_var = tk.StringVar(value="50")
         self.depth_var = tk.StringVar(value="2")
-        self.max_req_var = tk.StringVar(value="400")
+        self.max_req_var = tk.StringVar(value="600")
         self.delay_var = tk.StringVar(value="0.2")
         self._make_spin(options, "最大页面数", self.max_pages_var, 1, 500, 1)
         self._make_spin(options, "抓取深度", self.depth_var, 0, 6, 1)
@@ -207,7 +207,7 @@ class AuditApp(tk.Tk):
         self.insecure_var = tk.BooleanVar(value=False)
         self.subdomains_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            checks, text="低影响主动探测（参数回显 / 开放重定向）", variable=self.active_var,
+            checks, text="低影响主动探测（回显 / 开放重定向 / 错误回显）", variable=self.active_var,
             style="Card.TCheckbutton",
         ).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(

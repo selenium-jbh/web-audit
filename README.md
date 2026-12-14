@@ -1,14 +1,17 @@
 # Web Audit — 本地 Web 安全体检工具
 
-一个**打开即用、完全在本机运行**的网站安全体检工具（独立程序，不依赖 DSH 插件）。
-默认只读扫描：只发送 `GET` 请求，不提交表单、不执行攻击载荷、不修改目标数据，
+一个**打开即用、完全在本机运行**的网站安全体检工具（独立桌面程序，不是 DSH 插件）。
+默认只读扫描：只使用 `GET` 与一次 `OPTIONS` 方法探测，不提交表单、不执行攻击载荷、不修改目标数据，
 只告诉你**问题在哪、有什么危害、该怎么改**。
 
 - 图形界面 + 命令行两种用法；仅依赖 Python 标准库（含自带的 tkinter），**不需要 pip 安装任何东西**
 - 默认只访问目标主机；不向外部服务上传数据；离线也能分析浏览器录制的 HAR 文件
 - 输出单文件、可离线打开的 **HTML 报告**（按严重程度筛选、搜索、风险评分）和 **JSON**
-- 检测范围覆盖 HTTPS/TLS、安全响应头、Cookie、表单、混合内容、敏感文件暴露、CORS、
-  旧版前端组件、硬编码凭据、Source Map、目录列表、调试错误信息等
+- 版本 1.1.0 检测范围覆盖 HTTPS/TLS、安全响应头（含全站多页面一致性）、Cookie、表单、混合内容（页面与 CSS）、
+  敏感文件暴露（41 条规则）、CORS、旧版前端组件、硬编码凭据、Source Map、目录列表、调试错误信息、
+  HTTP 方法暴露、JS 接口线索、登录页缓存策略等
+
+仓库：<https://github.com/selenium-jbh/web-audit>
 
 > 扫描网站本身需要能访问到目标（本机 / 内网 / 外网均可）。完全没有网络时，使用
 > **离线 HAR 分析**模式：读取浏览器导出的 `.har` 文件，不发起任何网络请求。
@@ -64,15 +67,26 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 
 | 类别 | 检查内容 |
 | --- | --- |
-| 传输安全 | 未启用 HTTPS；支持 HTTPS 却未强制跳转；HTTPS 站点仍可通过 80 端口明文访问；HTTPS→HTTP 降级重定向；TLS 证书不受信任/域名不匹配、即将过期/已过期、协议版本过旧；HTTPS 页面中的主动/被动混合内容（含 meta refresh） |
-| 安全响应头 | 缺少 CSP、CSP 仅报告模式、CSP 含 `unsafe-inline`/`unsafe-eval`/通配符；缺少 X-Frame-Options 且无 frame-ancestors；X-Content-Type-Options 未设为 nosniff；Referrer-Policy 缺失或过宽；Permissions-Policy 缺失；HSTS 缺失或 max-age 过短；Server/X-Powered-By 等泄露版本 |
-| Cookie | 缺少 Secure（HTTPS 下）；缺少 HttpOnly；缺少 SameSite；`SameSite=None` 未搭配 Secure；过期删除型 Cookie 自动忽略 |
-| 表单与页面 | 密码表单以 GET 提交；HTTPS 页面向 HTTP 地址提交表单；POST 表单缺少 CSRF 令牌（启发式、低置信度）；外链 `target="_blank"` 缺少 `noopener/noreferrer`；HTML 注释含口令/密钥线索；目录列表；调试/错误堆栈（Python/PHP/ASP.NET/Java/数据库等特征）；meta generator 版本泄露 |
-| 敏感文件暴露 | 21 条规则：`.git/HEAD`、`.git/config`、`.env`、`.DS_Store`、phpinfo、Apache server-status、Nginx stub status、Swagger UI、Springfox/OpenAPI 文档、Actuator `env`、`backup.zip`/`www.zip`/`backup.tar.gz`/`backup.sql`/`db.sql`、`WEB-INF/web.xml`、`composer.json`、`package.json`、`META-INF/MANIFEST.MF`；会做软 404 基线对比，降低误报 |
+| 传输安全 | 未启用 HTTPS；支持 HTTPS 却未强制跳转；HTTPS 站点仍可通过 80 端口明文访问；HTTPS→HTTP 降级重定向；TLS 证书不受信任/域名不匹配、即将过期/已过期、协议版本过旧；HTTPS 页面中的主动/被动混合内容（含 meta refresh）；HTTPS **CSS 文件**中 `@import`/`url()` 引用的混合内容 |
+| 安全响应头 | 缺少 CSP、CSP 仅报告模式、CSP 含 `unsafe-inline`/`unsafe-eval`/通配符；缺少 X-Frame-Options 且无 frame-ancestors；X-Content-Type-Options 未设为 nosniff；Referrer-Policy 缺失或过宽；Permissions-Policy 缺失；HSTS 缺失或 max-age 过短；Server/X-Powered-By 等泄露版本；**其它页面缺少首页已配置的安全响应头**（全站一致性检查） |
+| Cookie | 缺少 Secure（HTTPS 下）；缺少 HttpOnly；缺少 SameSite；`SameSite=None` 未搭配 Secure；过期删除型 Cookie 自动忽略；**重定向响应（3xx）中设置的 Cookie 也会被收集** |
+| 表单与页面 | 密码表单以 GET 提交；HTTPS 页面向 HTTP 地址提交表单；POST 表单缺少 CSRF 令牌（启发式、低置信度）；外链 `target="_blank"` 缺少 `noopener/noreferrer`；HTML 注释含口令/密钥线索；目录列表；调试/错误堆栈（Python/PHP/ASP.NET/Java/数据库等特征）；meta generator 版本泄露；**包含登录表单的页面未设置 Cache-Control: no-store** |
+| 敏感文件暴露 | **41 条规则**：`.git/HEAD`、`.git/config`、`.git-credentials`、`.env`、`.env.production`、`.env.bak`、`.DS_Store`、`id_rsa`、`wp-config.php.bak`、`appsettings.json`、`web.config`、`Dockerfile`、`docker-compose.yml`、`composer.json`、`package.json`、`WEB-INF/web.xml`、`META-INF/MANIFEST.MF`、phpinfo、Apache server-status、Nginx stub status、Swagger UI、Springfox/OpenAPI 文档、Actuator `env` / `heapdump`、H2 Console、Tomcat Manager、`backup.zip`/`www.zip`/`backup.tar.gz`/`backup.rar`/`backup.7z`/`backup.sql`/`db.sql`/`dump.sql`、常见目录列表（`/uploads/`、`/files/`、`/backup/`、`/logs/`、`/download/`）；会做软 404 基线对比，降低误报 |
 | CORS | 反射任意 Origin 且允许凭据（高危）；反射任意 Origin 但不允许凭据（中危）；允许 `Origin: null`；同一种配置跨多个地址只聚合为一条 |
-| 前端代码 / 组件 | 从 JS、内联脚本中发现疑似硬编码凭据（私钥、AWS Access Key、GitHub/Slack/Stripe 令牌、Google API Key、JWT、通用口令/密钥赋值，证据自动打码）；识别旧版本 jQuery、Bootstrap 3/4、lodash、Moment.js、DOMPurify、Handlebars 以及已停止维护的 AngularJS 1.x；检测可公开访问的 Source Map；第三方脚本缺少 SRI |
-| 其它信息泄露 | robots.txt 里的敏感路径线索（仅提示，不会把 Disallow 路径当作漏洞） |
-| 低影响主动探测（`--active`） | 替换 GET 参数值为随机标记，检查是否原样回显（仅作为疑似 XSS 线索，需人工确认）；把跳转参数替换为保留域名 `web-audit.invalid`，检查是否开放重定向 |
+| HTTP 方法 | 通过一次 `OPTIONS /` 检查 `Allow`：发现 `TRACE` 可用、或列出 `PUT/DELETE/PATCH/PROPFIND` 等可写/扩展方法（后者需结合配置确认） |
+| 前端代码 / 组件 | 从 JS、内联脚本中发现疑似硬编码凭据（私钥、AWS Access Key、GitHub/Slack/Stripe 令牌、Google API Key/OAuth 客户端密钥、npm 令牌、SendGrid 密钥、带口令的数据库连接串、Slack Webhook、JWT、通用口令/密钥赋值，证据自动打码）；识别旧版本 jQuery、Bootstrap 3/4、lodash、Moment.js、DOMPurify、Handlebars，以及已停止维护的 AngularJS 1.x 与 Vue.js 2.x；检测可公开访问的 Source Map（JS/CSS）；第三方脚本与样式缺少 SRI；**从 JS/内联脚本中提取接口路径线索**（仅提示，供人工测试参考） |
+| 其它信息泄露 | robots.txt 里的敏感路径线索（仅提示，不会把 Disallow 路径当作漏洞）；Sitemap 中未被导航链接暴露的页面也会被抓取检查 |
+
+### 抓取与覆盖
+
+- **同域爬虫**：跟随 `a[href]`、`area[href]`、meta refresh、**GET 表单 action**、**同源 iframe**；
+  默认只在目标主机内抓取（`--subdomains` 才允许同一根域名的子域名）。
+- **Sitemap / robots 发现**：读取 robots.txt 中的 `Sitemap:` 条目，并尝试 `/sitemap.xml`；
+  支持 sitemap index；最多取用 150 个站内页面线索。
+- **静态资源分析**：抓取同源 JS（最多 12 个）与 CSS（最多 8 个，含 `@import` 链）做凭据、Source Map、
+  版本指纹与混合内容检查；站外资源不会下载，只根据 URL 与标记属性检查指纹和 SRI。
+- **Cookie 采集**：最终页面、JS/CSS 响应以及重定向响应里的 `Set-Cookie` 都会纳入分析。
+- 抓取上限由“最大页面数 / 最大请求数 / 抓取深度”控制，到上限会提前结束并在报告中说明。
 
 规则库在 `rules/` 下，全部为本地 JSON，可自行增删（见“扩展规则”）。
 
@@ -80,16 +94,21 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 
 ## 安全设计与扫描边界
 
-- **默认只读**：只发送 `GET` 请求（以及为验证 HTTP→HTTPS 跳转而发起的只读探测）。
-  不提交表单、不发送 POST/PUT/DELETE、不执行攻击载荷、不做口令爆破、不修改目标数据。
-- **主动探测是显式选项**（`--active` / 图形界面勾选）：只替换 GET 参数值，观察回显与
-  `Location` 跳转，不注入可执行脚本；仅使用保留域名 `web-audit.invalid` 作为跳转目标，
-  并且扫描器**不会跟随**该跳转（只读取响应头）。
-- **抓取约束**：默认只在目标主机内抓取（`--subdomains` 才允许同根域名的子域名）；
-  单线程 + 请求间隔（默认 0.2s）+ 最大页面数/请求数；自动跳过 URL 中含
+- **默认只读**：只发送 `GET` 请求，并向站点根路径发送 **一次 `OPTIONS`** 用于查看 `Allow` 响应头；
+  不发送 TRACE/PUT/DELETE/PATCH，不提交表单、不执行攻击载荷、不做口令爆破、不修改目标数据。
+- **主动探测是显式选项**（`--active` / 图形界面勾选）：最多 8 个参数、32 次请求，全部是 `GET`：
+  1. **编码回显探测**：参数值替换为“随机标记 + 惰性自定义标签 `<wa-probe x="…">`”，
+     只观察是否原样出现在 HTML 中（不注入 `<script>`、不执行脚本）；
+  2. **数据库报错回显探测**：在原值后追加一个单引号 `'`，仅在响应出现新的数据库报错特征时给出
+     “疑似 SQL 注入”线索；不做时间/布尔盲注，不执行写操作；
+  3. **开放重定向探测**：把跳转参数替换为保留域名 `web-audit.invalid`，只读取 `Location` 响应头，
+     **不跟随**到站外。
+  失败的探测不会重试；遇到 429 会停止后续主动探测。
+- **抓取约束**：单线程 + 请求间隔（默认 0.2s）+ 最大页面数/请求数；自动跳过 URL 中含
   `logout / delete / remove / revoke / unsubscribe / checkout / purchase / subscribe` 等
-  可能改变状态的链接；入口重定向默认只跟随同域或子域，跨站重定向会停止。
-- **不访问站外**：站外链接、第三方脚本不会下载；第三方脚本只根据 URL 做版本指纹与 SRI 检查。
+  可能改变状态的链接；带密码的 GET 表单不会被自动索引；入口重定向默认只跟随同域或子域，
+  跨站重定向会停止。
+- **不访问站外**：站外链接、第三方脚本与样式不会下载；只根据 URL 做版本指纹与 SRI 检查。
   HAR 模式不会发出任何网络请求（`requests = 0`）。
 - 请只对你有权测试的站点使用本工具；它不会替你扩大授权范围。
 
@@ -97,12 +116,13 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 
 这是一个**非破坏性体检工具**，不是完整的渗透测试平台：
 
-- 不做 SQL 注入、命令注入、文件上传绕过、反序列化、越权/业务逻辑等需要主动发包验证的测试；
-- 不执行 JavaScript（不会渲染 SPA 动态生成的内容），不解析 CSS 内 `url()`、WebSocket 等；
+- SQL 注入只做单引号报错回显的浅层线索；不进行时间/布尔/联合查询等深度验证，
+  也不做命令注入、文件上传绕过、反序列化、越权/业务逻辑等需要主动发包验证的测试；
+- 不执行 JavaScript（不会渲染 SPA 动态生成的内容）；不解析内联 `style` 属性中的 `url()`、WebSocket 等；
 - 登录后才能访问的页面需通过 `--cookie` / `--header` 提供会话；不处理登录流程与验证码；
-- 自动规则存在误报与漏报（例如 CSRF 启发式、旧组件版本、注释/JS 中的“密钥”可能只是示例值）；
-  报告里每条都带“证据”和“置信度”，请人工复核；
-- HAR 模式只能基于录制内容分析：TLS、CORS、敏感文件探测、Source Map 可访问性等在线检查不会执行。
+- 自动规则存在误报与漏报（例如 CSRF 启发式、旧组件版本、注释/JS 中的“密钥”可能只是示例值、
+  `Allow` 列出写方法不代表一定未授权）；报告里每条都带“证据”和“置信度”，请人工复核；
+- HAR 模式只能基于录制内容分析：TLS、CORS、敏感文件探测、OPTIONS、Source Map 可访问性等在线检查不会执行。
 
 ---
 
@@ -113,11 +133,11 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 | 选项 | 说明 |
 | --- | --- |
 | 目标网址 | 如 `https://example.com`；省略协议时，域名默认按 `https://`，localhost/私网 IP 默认按 `http://` |
-| 最大页面数 | 最多抓取多少个 HTML 页面（默认 30） |
+| 最大页面数 | 最多抓取多少个 HTML 页面（默认 50） |
 | 抓取深度 | 跟随链接的深度（默认 2，0 表示只测入口页） |
-| 最大请求数 | 所有网络请求的总上限（默认 400），到上限会提前结束并保留已有结果 |
+| 最大请求数 | 所有网络请求的总上限（默认 600），到上限会提前结束并保留已有结果 |
 | 请求间隔（秒） | 每次请求之间的等待（默认 0.2） |
-| 低影响主动探测 | 参数回显 + 开放重定向检查，默认关闭 |
+| 低影响主动探测 | 编码回显 + 数据库报错回显 + 开放重定向检查，默认关闭 |
 | 忽略 TLS 证书错误 | 仅用于自签名/测试环境；开启后不报告“证书校验失败”，但仍检查协议版本与有效期 |
 | 包含同根域名的子域名 | 允许抓取同一根域名下的子域名 |
 | Cookie | 附加 `Cookie` 请求头 |
@@ -142,15 +162,16 @@ python web_audit.py [target] [选项]
 | --- | --- | --- |
 | `target` | — | 目标网址；与 `--har` 二选一（同时提供时只做 HAR 分析） |
 | `--har FILE` | — | 离线分析 HAR 文件，不访问网络 |
-| `--active` | 关 | 启用低影响主动探测（参数回显 / 开放重定向） |
+| `--active` | 关 | 启用低影响主动探测（编码回显 / 数据库报错回显 / 开放重定向） |
 | `--cookie TEXT` | 空 | 附加 Cookie 请求头 |
 | `--header "Name: Value"` | 可重复 | 附加请求头 |
 | `--proxy URL` | 环境代理 | HTTP(S) 代理，如 `http://127.0.0.1:8080` |
 | `--insecure` | 关 | 忽略 TLS 证书校验错误（自签名环境） |
 | `--subdomains` | 关 | 允许同根域名子域名 |
-| `--max-pages N` | 30 | 最多 HTML 页面数 |
+| `--max-pages N` | 50 | 最多 HTML 页面数 |
 | `--max-depth N` | 2 | 抓取深度 |
-| `--max-requests N` | 400 | 最大请求数 |
+| `--max-requests N` | 600 | 最大请求数 |
+| `--max-css N` | 8 | 最多抓取的 CSS 文件数 |
 | `--delay SEC` | 0.2 | 请求间隔 |
 | `--timeout SEC` | 10 | 单次请求超时 |
 | `--no-paths` | — | 跳过常见敏感文件探测 |
@@ -176,6 +197,9 @@ python web_audit.py https://example.com --proxy http://127.0.0.1:7890
 
 # 只看结果与 JSON
 python web_audit.py https://example.com --quiet --no-paths --out D:\audit\reports
+
+# 调整静态资源抓取数量
+python web_audit.py https://example.com --max-css 20
 ```
 
 ---
@@ -189,15 +213,16 @@ python web_audit.py --har demo/demo.har
 
 - 完全离线：只读取本机 `.har` 文件；`requests` 为 0，不进行任何 DNS 解析或网络连接。
 - 可检查：响应头安全配置、Cookie 属性、HTML 表单/混合内容/注释/目录列表、调试错误信息、
-  旧组件指纹、硬编码凭据、SRI、目录/页面结构；JS 中的 `sourceMappingURL` 会以“提示”列出
-  （离线无法验证 `.map` 是否可访问）。
-- 不执行：TLS 检查、HTTP/HTTPS 跳转验证、CORS 探测、敏感文件探测、Source Map 拉取、主动探测。
+  旧组件指纹、硬编码凭据、SRI、**CSS 中的混合内容**、JS 接口线索等；
+  JS/CSS 中的 `sourceMappingURL` 会以“提示”列出（离线无法验证 `.map` 是否可访问）。
+- 不执行：TLS 检查、HTTP/HTTPS 跳转验证、CORS 探测、敏感文件探测、OPTIONS 方法检查、
+  Source Map 拉取、主动探测。
 - 若 HAR 中首个 HTML 文档的 URL 是 `http://`，会给出“HAR 录制的页面通过未加密的 HTTP 访问”的
   低危提示；这只基于录制时的 URL 协议，不能代表站点当前状态。
 
 `demo/make_har.py` 可以重新生成两个示例 HAR：
 `demo.har` 来自本地演示站点的真实抓取（含页面、JS、API），
-`synthetic.har` 是一个合成的 HTTPS 页面（覆盖混合内容、表单、Cookie、组件版本等在线难以在本地复现的场景）。
+`synthetic.har` 是一个合成的 HTTPS 场景（覆盖混合内容、CSS 混合内容、表单、Cookie、组件版本等在线场景）。
 
 ---
 
@@ -217,13 +242,14 @@ python web_audit.py --har demo/demo.har
 
 所有规则都在 `rules/` 目录，改完保存后直接重跑即可生效：
 
-- `sensitive_paths.json`：`path`、`title`、`severity`、`category`、`match`（`regex`/`contains`/`magic`）、
-  `pattern`、可选 `flags`（`i`/`m`/`s`）、`range`（用 Range 只取前 4KB 并做 magic 判断）、
-  `allow_html`、`impact`、`remediation`、`confidence`。
-- `fingerprints.json`：`name`、`url_regex`、`banner_regex`（用命名组 `ver` 捕获版本）、
+- `sensitive_paths.json`（41 条）：`path`、`title`、`severity`、`category`、`match`
+  （`regex`/`contains`/`magic`）、`pattern`、可选 `flags`（`i`/`m`/`s`）、`range`
+  （用 Range 只取前 4KB 并做 magic 判断）、`allow_html`、`rule_id`（可选，用于与已有规则合并去重）、
+  `impact`、`remediation`、`confidence`。
+- `fingerprints.json`（8 个组件）：`name`、`url_regex`、`banner_regex`（用命名组 `ver` 捕获版本）、
   `vulnerabilities`（`title`、`min`、`fixed`、`severity`、`cve`、`impact`、`remediation`）、
   可选 `eol`（`below` 版本即停止维护，输出提示）。
-- `secret_patterns.json`：`id`、`name`、`regex`、`severity`、`confidence`、`impact`、`remediation`。
+- `secret_patterns.json`（13 条）：`id`、`name`、`regex`、`severity`、`confidence`、`impact`、`remediation`。
 
 修改后运行测试可确认规则 JSON 和正则都合法：
 
@@ -246,15 +272,16 @@ web-audit/
 ├─ audit_engine.py           # 扫描引擎与所有检测逻辑
 ├─ audit_report.py           # HTML/JSON 报告生成与保存
 ├─ rules/
-│  ├─ sensitive_paths.json   # 敏感文件/路径规则（21 条）
-│  ├─ fingerprints.json      # 前端组件版本指纹与已知漏洞
-│  └─ secret_patterns.json   # 硬编码凭据识别规则
+│  ├─ sensitive_paths.json   # 敏感文件/路径/目录列表规则（41 条）
+│  ├─ fingerprints.json      # 前端组件版本指纹与已知漏洞（8 个组件）
+│  └─ secret_patterns.json   # 硬编码凭据识别规则（13 条）
 ├─ demo/
 │  ├─ demo_server.py         # 故意含漏洞的本地演示站点（http://127.0.0.1:8765/）
 │  ├─ make_har.py            # 生成 demo.har 与 synthetic.har
 │  ├─ demo.har / synthetic.har
 ├─ tests/
-│  ├─ test_smoke.py          # 自动化测试（标准库 unittest）
+│  ├─ test_smoke.py          # 自动化测试（标准库 unittest，8 项）
+│  ├─ tls_cert.pem / tls_key.pem  # 仅用于本地 HTTPS 测试的自签名证书
 │  └─ gui_smoke.py           # 图形界面冒烟测试（需要图形环境 + 演示站点）
 ├─ examples/
 │  └─ sample-report.html / sample-report.json
@@ -282,8 +309,24 @@ python tests/gui_smoke.py
 python demo/make_har.py
 ```
 
+测试覆盖：在线扫描的抓取与全部新增规则、规则正则样例、HAR 离线性（requests=0）、
+示例 HAR 分析、TLS 证书校验失败与 `--insecure` 续扫、取消事件、无效目标、报告生成与保存。
 开发与验证环境：Windows 11 + Python 3.14（标准库）。代码按 Python 3.9+ 语法编写，
-未使用任何第三方包。
+未使用任何第三方包（自签名测试证书为静态 PEM 文件，仅用于本地测试）。
+
+> 证书校验失败时，工具会记录一条高危“TLS 证书校验失败”结果并生成报告（不继续抓取页面）；
+> 在确认的测试环境中可用 `--insecure` 继续扫描页面。
+
+### 更新记录
+
+- **1.1.0**：新增 Sitemap/robots 发现、GET 表单与同源 iframe 抓取、JS/CSS 静态资源抓取与混合内容分析、
+  重定向 Cookie 采集、全站响应头一致性检查、登录页 `Cache-Control` 检查、OPTIONS/TRACE 方法检查、
+  JS 接口路径线索、Vue.js 2.x EOL、5 类新凭据规则、20 条新敏感路径/目录列表规则；
+  主动探测升级为编码回显、数据库报错回显与开放重定向；默认页面数/请求数提升到 50/600；
+  证书校验失败时会输出具体的高危结果并提示可用 `--insecure` 续扫。
+  修复了 CSS 文档正文未解码、重定向目标重复处理、部分聚合重复等问题。
+- **1.0.0**：首个版本：只读爬虫、21 条敏感路径、基础页面/响应头/Cookie/CORS/组件/凭据检查、
+  HAR 离线分析、HTML/JSON 报告、图形界面与命令行。
 
 ---
 
@@ -292,7 +335,7 @@ python demo/make_har.py
 - **扫描一个 SPA 只看到首页、结果很少？** 工具不执行 JavaScript；可在浏览器里操作一遍
   并导出 HAR 后离线分析，或提供 API/页面 URL 作为目标，或调大 `--max-pages/--max-depth`。
 - **目标返回 401/403 / 被 WAF 拦了？** 日志和报告会提示；使用 `--cookie` / `--header` 提供会话，
-  或换一个可公开访问的入口；降低 `--delay` 增大等待、调小请求数可避免触发限流（默认已限速）。
+  或换一个可公开访问的入口；调大 `--delay`、调小请求数可避免触发限流（默认已限速）。
 - **自签名证书报错？** 加 `--insecure`（GUI 勾选“忽略 TLS 证书错误”）；这仅用于测试环境。
 - **需要代理？** 使用 `--proxy`；未指定时会遵循环境变量代理（`HTTP_PROXY`/`HTTPS_PROXY`）。
 - **没有 Python？** 安装 Python 3.9+，Windows 安装时勾选 “Add Python to PATH”；或把工具交给

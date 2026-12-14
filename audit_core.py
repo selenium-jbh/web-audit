@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Web Audit"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ROOT_DIR = Path(__file__).resolve().parent
 RULES_DIR = ROOT_DIR / "rules"
 DEFAULT_OUT_DIR = ROOT_DIR / "reports"
@@ -84,9 +84,9 @@ class TargetUnreachable(Exception):
 class ScanConfig:
     target: str = ""
     har: str | None = None
-    max_pages: int = 30
+    max_pages: int = 50
     max_depth: int = 2
-    max_requests: int = 400
+    max_requests: int = 600
     delay: float = 0.2
     timeout: float = 10.0
     cookie: str = ""
@@ -96,6 +96,7 @@ class ScanConfig:
     active: bool = False
     subdomains: bool = False
     max_js: int = 12
+    max_css: int = 8
     scan_paths: bool = True
     cors_probe: bool = True
     verbose: bool = False
@@ -335,6 +336,8 @@ def classify_response(res: FetchResult) -> str:
         return "js"
     if "html" in ct or "xhtml" in ct:
         return "html"
+    if "css" in ct or path.endswith(".css"):
+        return "css"
     if not ct:
         head = res.body[:256].lstrip().lower()
         if head.startswith((b"<!doctype html", b"<html")):
@@ -421,6 +424,7 @@ class PageParser(HTMLParser):
         self.base = url
         self.links: list[str] = []
         self.scripts: list[dict[str, Any]] = []
+        self.stylesheets: list[dict[str, Any]] = []
         self.resources: list[tuple[str, str, str]] = []
         self.forms: list[dict[str, Any]] = []
         self.anchors: list[dict[str, str]] = []
@@ -527,6 +531,8 @@ class PageParser(HTMLParser):
             else:
                 kind, label = "ignore", f"link[{rel[:20]}]"
             self.resources.append((kind, label, u))
+            if "stylesheet" in rels:
+                self.stylesheets.append({"url": u, "attrs": a, "rel": rel})
             return
 
         if tag in ("img", "input", "source", "video", "audio", "iframe", "embed", "object"):
@@ -664,7 +670,10 @@ class HttpClient:
         if headers:
             hdrs.update(headers)
 
-        req = urllib.request.Request(url, headers=hdrs, method=method)
+        try:
+            req = urllib.request.Request(url, headers=hdrs, method=method)
+        except Exception as exc:
+            return FetchResult(url=url, final_url=url, error=f"请求构造失败：{exc}"[:240])
         start = time.monotonic()
         self.requests += 1
         resp = None
