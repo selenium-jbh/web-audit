@@ -7,7 +7,7 @@
 - 图形界面 + 命令行两种用法；仅依赖 Python 标准库（含自带的 tkinter），**不需要 pip 安装任何东西**
 - 默认只访问目标主机；不向外部服务上传数据；离线也能分析浏览器录制的 HAR 文件
 - 输出单文件、可离线打开的 **HTML 报告**（按严重程度筛选、搜索、风险评分）和 **JSON**
-- 版本 1.1.0 检测范围覆盖 HTTPS/TLS、安全响应头（含全站多页面一致性）、Cookie、表单、混合内容（页面与 CSS）、
+- 版本 1.1.1 检测范围覆盖 HTTPS/TLS、安全响应头（含全站多页面一致性）、Cookie、表单、混合内容（页面与 CSS）、
   敏感文件暴露（41 条规则）、CORS、旧版前端组件、硬编码凭据、Source Map、目录列表、调试错误信息、
   HTTP 方法暴露、JS 接口线索、登录页缓存策略等
 
@@ -288,6 +288,7 @@ web-audit/
 ├─ docs/report-preview.png   # 报告截图
 ├─ 启动扫描器.bat
 ├─ 运行演示站点.bat
+├─ .gitattributes            # 保证 .bat 以 CRLF 原样保存与检出
 └─ README.md
 ```
 
@@ -319,6 +320,8 @@ python demo/make_har.py
 
 ### 更新记录
 
+- **1.1.1**：修复 Windows 启动脚本（`.bat`）换行符为 LF 时 `cmd.exe` 报“命令语法不正确”并闪退的问题；
+  两个批处理改为 CRLF，并加入 `.gitattributes`（`*.bat -text`）确保后续 checkout / 下载打包保持 CRLF。
 - **1.1.0**：新增 Sitemap/robots 发现、GET 表单与同源 iframe 抓取、JS/CSS 静态资源抓取与混合内容分析、
   重定向 Cookie 采集、全站响应头一致性检查、登录页 `Cache-Control` 检查、OPTIONS/TRACE 方法检查、
   JS 接口路径线索、Vue.js 2.x EOL、5 类新凭据规则、20 条新敏感路径/目录列表规则；

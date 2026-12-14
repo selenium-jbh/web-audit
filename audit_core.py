@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Web Audit"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 ROOT_DIR = Path(__file__).resolve().parent
 RULES_DIR = ROOT_DIR / "rules"
 DEFAULT_OUT_DIR = ROOT_DIR / "reports"
