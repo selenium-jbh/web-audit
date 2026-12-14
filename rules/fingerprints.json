@@ -1,0 +1,114 @@
+[
+  {
+    "name": "jQuery",
+    "url_regex": "(?i)jquery[-.]?v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)(?:\\.slim)?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bjQuery\\s+v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)",
+    "vulnerabilities": [
+      {
+        "title": "jQuery < 3.5.0 存在跨站脚本（XSS）风险",
+        "fixed": "3.5.0",
+        "severity": "medium",
+        "cve": "CVE-2020-11022, CVE-2020-11023",
+        "impact": "旧版本 jQuery 的 htmlPrefilter 对不可信 HTML 处理不当：当页面把用户可控内容传给 .html()、.append() 等 HTML 插入接口时，攻击者可能注入并执行脚本。",
+        "remediation": "升级到 jQuery 3.5.0 或更高版本（建议使用最新 3.x），同时避免把不可信输入交给 HTML 插入类 API，改用 textContent 或安全的模板转义。"
+      }
+    ]
+  },
+  {
+    "name": "Bootstrap",
+    "url_regex": "(?i)bootstrap(?:[-.]v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?))?(?:\\.bundle)?(?:\\.min)?\\.(?:js|css)",
+    "banner_regex": "(?i)Bootstrap\\s+v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)",
+    "vulnerabilities": [
+      {
+        "title": "Bootstrap 3.x < 3.4.1 存在 XSS 风险",
+        "min": "3.0.0",
+        "fixed": "3.4.1",
+        "severity": "medium",
+        "cve": "CVE-2019-8331",
+        "impact": "Bootstrap 3.0.0 至 3.4.0 的 tooltip/popover 等插件在处理用户可控的 data 属性时可能执行注入的脚本。",
+        "remediation": "升级到 Bootstrap 3.4.1 及以上（建议迁移到受支持的 5.x），并避免把用户输入写入 data-* 属性。"
+      },
+      {
+        "title": "Bootstrap 4.x < 4.3.1 存在 XSS 风险",
+        "min": "4.0.0",
+        "fixed": "4.3.1",
+        "severity": "medium",
+        "cve": "CVE-2019-8331, CVE-2018-14042",
+        "impact": "Bootstrap 4.0.0 至 4.3.0 的 tooltip/popover 等组件在处理用户可控内容时存在 XSS 与属性注入问题。",
+        "remediation": "升级到 Bootstrap 4.3.1 或更高版本（建议使用受支持的 5.x）。"
+      }
+    ]
+  },
+  {
+    "name": "lodash",
+    "url_regex": "(?i)lodash(?:[-.]v?(?P<ver>\\d+\\.\\d+\\.\\d+))?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\blodash\\s+v?(?P<ver>\\d+\\.\\d+\\.\\d+)",
+    "vulnerabilities": [
+      {
+        "title": "lodash < 4.17.21 存在原型污染与命令注入问题",
+        "fixed": "4.17.21",
+        "severity": "high",
+        "cve": "CVE-2020-8203, CVE-2021-23337",
+        "impact": "旧版 lodash 的 zipObjectDeep 等函数可被构造输入触发原型污染，template 等功能可能被利用执行任意代码，具体取决于页面如何使用不可信数据。",
+        "remediation": "升级到 lodash 4.17.21 或更高版本，并避免把用户输入传入 _.template、_.set 等敏感函数。"
+      }
+    ]
+  },
+  {
+    "name": "Moment.js",
+    "url_regex": "(?i)moment(?:[-.]v?(?P<ver>\\d+\\.\\d+\\.\\d+))?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bmoment\\s+v?(?P<ver>\\d+\\.\\d+\\.\\d+)",
+    "vulnerabilities": [
+      {
+        "title": "Moment.js < 2.29.4 存在正则拒绝服务（ReDoS）风险",
+        "fixed": "2.29.4",
+        "severity": "medium",
+        "cve": "CVE-2022-31129",
+        "impact": "当把用户可控的长字符串传入 moment 解析函数时，可能触发低效正则表达式导致浏览器长时间卡顿。",
+        "remediation": "升级到 Moment.js 2.29.4 或更高版本；新项目可考虑 dayjs、date-fns 等替代方案，并限制输入长度。"
+      }
+    ]
+  },
+  {
+    "name": "DOMPurify",
+    "url_regex": "(?i)dompurify(?:[-.]v?(?P<ver>\\d+\\.\\d+\\.\\d+))?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bDOMPurify\\s+(\\d+\\.\\d+\\.\\d+)",
+    "vulnerabilities": [
+      {
+        "title": "DOMPurify < 2.0.17 存在 XSS 绕过风险",
+        "fixed": "2.0.17",
+        "severity": "medium",
+        "cve": "CVE-2020-26870",
+        "impact": "旧版 DOMPurify 在特定配置下可被构造的 HTML 绕过净化，导致 XSS。",
+        "remediation": "升级到 DOMPurify 2.0.17 或更高版本（建议使用最新版本）。"
+      }
+    ]
+  },
+  {
+    "name": "Handlebars",
+    "url_regex": "(?i)handlebars(?:[-.]v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?))?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bHandlebars\\s+v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)",
+    "vulnerabilities": [
+      {
+        "title": "Handlebars < 4.7.7 存在原型污染与任意代码执行风险",
+        "fixed": "4.7.7",
+        "severity": "high",
+        "cve": "CVE-2021-23369, CVE-2021-23383, CVE-2019-19919",
+        "impact": "当模板由用户可控内容影响时，旧版 Handlebars 可被利用触发原型污染或执行注入的模板代码，在浏览器环境下可能导致 XSS。",
+        "remediation": "升级到 Handlebars 4.7.7 或更高版本，并避免把不可信输入作为模板编译。"
+      }
+    ]
+  },
+  {
+    "name": "AngularJS",
+    "url_regex": "(?i)angular(?:[-.]v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?))?(?:\\.min)?\\.js",
+    "banner_regex": "(?i)\\bAngularJS\\s+v?(?P<ver>\\d+\\.\\d+(?:\\.\\d+)?)",
+    "vulnerabilities": [],
+    "eol": {
+      "below": "2.0.0",
+      "title": "AngularJS 1.x 已停止安全维护",
+      "impact": "AngularJS 1.x 已于 2022 年 1 月结束支持，不再获得安全更新；新发现的漏洞可能不会修复，长期使用会累积风险。",
+      "remediation": "规划迁移到受支持的框架版本；迁移前严格限制不可信输入进入模板表达式，并配置严格的 CSP 以降低 XSS 影响。"
+    }
+  }
+]
