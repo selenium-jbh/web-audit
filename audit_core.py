@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Web Audit"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 ROOT_DIR = Path(__file__).resolve().parent
 RULES_DIR = ROOT_DIR / "rules"
 DEFAULT_OUT_DIR = ROOT_DIR / "reports"
@@ -56,7 +56,9 @@ SKIP_EXTS = {
 
 SKIP_CRAWL_WORDS = re.compile(
     r"(?:logout|signout|log-out|delete|destroy|remove|revoke|unsubscribe|deactivate|"
-    r"cancel|checkout|purchase|subscribe|place-order|add-to-cart|drop)",
+    r"cancel|checkout|purchase|subscribe|place-order|add-to-cart|drop|"
+    r"reset|transfer|withdraw|deposit|pay|payment|refund|payout|approve|confirm|grant|"
+    r"suspend|ban|unban|lock|unlock|activate|enable|disable|ship|dispatch|buy)",
     re.I,
 )
 

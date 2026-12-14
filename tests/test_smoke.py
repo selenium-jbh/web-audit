@@ -240,6 +240,26 @@ class WebAuditSmokeTest(unittest.TestCase):
         self.assertIn("SEC-OUTDATED-LODASH", ids)
         self.assertIn("SEC-COOKIE-HTTPONLY", ids)
 
+    def test_crawl_skips_state_changing_urls(self) -> None:
+        engine = AuditEngine(ScanConfig(target="https://example.com/", delay=0.0))
+        engine.scope_hosts = {"example.com"}
+        engine.root_domain = "example.com"
+        for url in (
+            "https://example.com/logout",
+            "https://example.com/user/delete",
+            "https://example.com/account/reset",
+            "https://example.com/pay?order=1",
+            "https://example.com/transfer?to=2",
+            "https://example.com/admin/approve?id=3",
+        ):
+            self.assertFalse(engine._should_crawl(url), url)
+        for url in (
+            "https://example.com/products.html",
+            "https://example.com/search?q=shoes",
+            "https://example.com/uploads/",
+        ):
+            self.assertTrue(engine._should_crawl(url), url)
+
     def test_preset_cancel_event(self) -> None:
         ev = threading.Event()
         ev.set()
