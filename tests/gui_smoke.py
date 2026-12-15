@@ -31,8 +31,11 @@ def main() -> int:
     app.withdraw()
     app.auto_open_var.set(False)
     try:
-        app.url_var.set("http://127.0.0.1:8765/")
-        app.active_var.set(True)
+        app.url_var.set("http://127.0.0.1:8765/member/")
+        app.login_url_var.set("http://127.0.0.1:8765/member-login.html")
+        app.username_var.set("demo@example.invalid")
+        app.password_var.set("demo-pass-123")
+        app.active_var.set(False)
         app.delay_var.set("0")
         app.max_pages_var.set("10")
         app.max_req_var.set("200")
@@ -40,6 +43,11 @@ def main() -> int:
         ok = pump(app, lambda: (not app._busy) and app._last_result is not None)
         print("live_gui:", ok, app._last_result, app._last_html)
         if not ok or app._last_result != "ok" or app._last_html is None or not app._last_html.exists():
+            print(app.log_text.get("1.0", "end"))
+            return 1
+        html = app._last_html.read_text(encoding="utf-8")
+        if "member/profile.html" not in html:
+            print("login flow did not reach member/profile.html")
             print(app.log_text.get("1.0", "end"))
             return 1
 

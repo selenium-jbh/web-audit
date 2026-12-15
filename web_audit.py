@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import sys
 import webbrowser
@@ -61,11 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
         prog="web_audit.py",
         description=(
             f"{APP_NAME} {VERSION} — 本地 Web 安全体检工具。默认只读扫描：仅使用 GET 请求与一次 OPTIONS 方法探测，"
-            "定位风险位置、说明危害并给出修复建议。"
+            "定位风险位置、说明危害并给出修复建议；提供 --username 与密码后会先提交一次登录表单。"
         ),
         epilog=(
             "示例：\n"
             "  python web_audit.py https://example.com\n"
+            "  python web_audit.py https://example.com --login-url https://example.com/login --username alice --password-stdin\n"
             "  python web_audit.py https://example.com --active --cookie \"SESSION=...\"\n"
             "  python web_audit.py --har browser-export.har\n"
             "  python web_audit.py https://example.com --open --out reports\n"
@@ -77,6 +79,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--active", action="store_true",
                         help="启用低影响主动探测（编码回显 / 数据库报错回显 / 开放重定向）")
     parser.add_argument("--cookie", default="", help="附加 Cookie 请求头，用于扫描需要登录的页面")
+    parser.add_argument("--login-url", default="", metavar="URL",
+                        help="账号登录页地址；留空时尝试使用扫描入口页上的密码表单")
+    parser.add_argument("--username", default="", help="登录用户名/邮箱")
+    parser.add_argument("--password", default=None,
+                        help="登录密码（建议改用 --password-stdin 或交互输入，避免密码留在命令历史/进程参数中）")
+    parser.add_argument("--password-stdin", action="store_true", help="从标准输入读取登录密码")
+    parser.add_argument("--username-field", default="", help="用户名输入框的 name（默认自动识别）")
+    parser.add_argument("--password-field", default="", help="密码输入框的 name（默认自动识别）")
+    parser.add_argument("--login-success-text", default="", metavar="TEXT",
+                        help="登录后响应中应出现的成功标志文本（默认用“不再包含密码表单”判断成功）")
+    parser.add_argument("--login-field", action="append", default=[], metavar="NAME=VALUE",
+                        help="附加登录表单字段，可重复使用")
     parser.add_argument("--header", action="append", default=[], metavar="'Name: Value'",
                         help="附加请求头，可重复使用")
     parser.add_argument("--proxy", default=None, help="HTTP(S) 代理，例如 http://127.0.0.1:8080")
@@ -163,6 +177,30 @@ def main(argv: list[str] | None = None) -> int:
     if args.target and args.har:
         print("同时提供了网址与 --har，将仅执行离线 HAR 分析。", file=sys.stderr)
 
+    login_username = args.username or ""
+    login_password = args.password
+    if args.password_stdin:
+        if login_password is not None:
+            parser.error("--password 与 --password-stdin 请只使用一个。")
+        login_password = sys.stdin.readline().rstrip("\r\n")
+    login_fields: dict[str, str] = {}
+    for item in args.login_field or []:
+        if "=" not in item or not item.split("=", 1)[0].strip():
+            parser.error("--login-field 需要使用 NAME=VALUE 格式。")
+        key, value = item.split("=", 1)
+        login_fields[key.strip()] = value
+    login_requested = bool(login_username or login_password or args.login_url or login_fields)
+    if login_requested:
+        if not login_username:
+            parser.error("使用账号登录时需要提供 --username。")
+        if login_password is None:
+            if sys.stdin.isatty():
+                login_password = getpass.getpass("登录密码（不回显）：")
+            else:
+                parser.error("请通过 --password 或 --password-stdin 提供登录密码。")
+        if not login_password:
+            parser.error("登录密码为空，请重新提供。")
+
     use_color = (not args.no_color) and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     if use_color and os.name == "nt":
         os.system("")
@@ -178,6 +216,13 @@ def main(argv: list[str] | None = None) -> int:
         timeout=max(1.0, args.timeout),
         cookie=args.cookie or "",
         extra_headers=parse_header_args(args.header),
+        login_url=args.login_url or "",
+        login_username=login_username,
+        login_password=login_password or "",
+        login_username_field=args.username_field or "",
+        login_password_field=args.password_field or "",
+        login_success_text=args.login_success_text or "",
+        login_extra_fields=login_fields,
         proxy=args.proxy,
         insecure=args.insecure,
         active=args.active,

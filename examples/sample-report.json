@@ -1,11 +1,11 @@
 {
-  "tool": "Web Audit 1.2.0",
+  "tool": "Web Audit 1.3.0",
   "target": "http://127.0.0.1:8765/",
   "final_url": "http://127.0.0.1:8765/",
   "mode": "live",
-  "started_at": "2026-12-14 20:06:20",
-  "finished_at": "2026-12-14 20:06:21",
-  "duration_seconds": 0.98,
+  "started_at": "2026-12-15 08:18:39",
+  "finished_at": "2026-12-15 08:18:40",
+  "duration_seconds": 0.99,
   "summary": {
     "score": 0,
     "grade": "E",
@@ -482,10 +482,10 @@
       "title": "URL 参数在 HTML 中未经编码直接回显（疑似反射型 XSS）",
       "severity": "medium",
       "category": "输入处理",
-      "location": "http://127.0.0.1:8765/search?q=wade3c35a4%3Cwa-probe+x%3D%22de3c35a4%22%3E",
+      "location": "http://127.0.0.1:8765/search?q=wa2b050f91%3Cwa-probe+x%3D%222b050f91%22%3E",
       "impact": "如果回显位置没有按 HTML 上下文进行编码，攻击者可构造链接注入脚本或 HTML，造成反射型 XSS、页面篡改或钓鱼。",
       "remediation": "对输出进行上下文相关的编码（HTML/属性/JS/URL）；使用自动转义模板并开启严格 CSP；人工验证 < > \" ' 等字符在对应上下文中是否被正确转义。",
-      "evidence": "参数 q 的无脚本探测标记（<wa-probe …>）原样出现在响应 HTML 中（未执行任何脚本）；片段：html><head><meta charset='utf-8'><title>搜索</title></head><body><h1>搜索：wade3c35a4<wa-probe x=\"de3c35a4\"></h1><p><a href='/'>返回首页</a></p></body></html>",
+      "evidence": "参数 q 的无脚本探测标记（<wa-probe …>）原样出现在响应 HTML 中（未执行任何脚本）；片段：html><head><meta charset='utf-8'><title>搜索</title></head><body><h1>搜索：wa2b050f91<wa-probe x=\"2b050f91\"></h1><p><a href='/'>返回首页</a></p></body></html>",
       "confidence": "中",
       "meta": {}
     },
@@ -734,10 +734,10 @@
       "title": "URL 参数值在 HTML 响应中回显（需人工确认 XSS）",
       "severity": "low",
       "category": "输入处理",
-      "location": "http://127.0.0.1:8765/product.php?id=wab8cc372e%3Cwa-probe+x%3D%22b8cc372e%22%3E",
+      "location": "http://127.0.0.1:8765/product.php?id=wa80b9e264%3Cwa-probe+x%3D%2280b9e264%22%3E",
       "impact": "参数值出现在响应 HTML 中；若所在上下文没有正确编码，可能造成反射型 XSS。",
       "remediation": "对输出进行上下文相关的编码（HTML/属性/JS/URL）；使用自动转义模板并开启严格 CSP；人工验证特殊字符是否被正确转义。",
-      "evidence": "参数 id 的随机标记出现于响应中；片段：DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>商品 wab8cc372e&lt;wa-probe x=&quot;b8cc372e&quot;&gt;</title></head><body><h1>商品 #wa",
+      "evidence": "参数 id 的随机标记出现于响应中；片段：DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>商品 wa80b9e264&lt;wa-probe x=&quot;80b9e264&quot;&gt;</title></head><body><h1>商品 #wa",
       "confidence": "低",
       "meta": {}
     },
@@ -925,13 +925,14 @@
     "http://127.0.0.1:8765/search"
   ],
   "meta": {
-    "tool": "Web Audit 1.2.0",
+    "tool": "Web Audit 1.3.0",
     "active_probe": true,
     "subdomains": false,
     "max_pages": 50,
     "max_requests": 600,
     "max_css": 8,
-    "insecure_tls": false
+    "insecure_tls": false,
+    "login_used": false
   },
   "fatal_error": ""
 }

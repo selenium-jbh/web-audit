@@ -153,6 +153,49 @@ PACKAGE_JSON = '{"name":"demo-site","dependencies":{"jquery":"^3.4.1"}}'
 MANIFEST_MF = "Manifest-Version: 1.0\nMain-Class: demo.Main\n"
 API_USER_JSON = '{"id":1,"name":"demo","role":"admin"}'
 
+MEMBER_LOGIN_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>会员登录 — Demo</title></head>
+<body>
+  <h1>会员登录</h1>
+  <p>本页面用于演示 Web Audit 的账号密码登录功能。</p>
+  <form method="POST" action="/member-login">
+    <input type="hidden" name="csrf_token" value="demo-csrf-token">
+    <label>邮箱 <input type="email" name="email" autocomplete="username"></label>
+    <label>密码 <input type="password" name="password" autocomplete="current-password"></label>
+    <label><input type="checkbox" name="remember" value="1"> 记住我</label>
+    <button type="submit">登录</button>
+  </form>
+  <p><a href="/">返回首页</a></p>
+</body>
+</html>
+"""
+
+MEMBER_HOME_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>会员中心</title></head>
+<body>
+  <h1>会员中心</h1>
+  <p>只有登录后才能看到的内容（本地演示）。</p>
+  <ul>
+    <li><a href="/member/profile.html">个人资料</a></li>
+    <li><a href="/">返回首页</a></li>
+  </ul>
+</body>
+</html>
+"""
+
+MEMBER_PROFILE_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>个人资料</title></head>
+<body>
+  <h1>个人资料</h1>
+  <p>会员私有资料（本地演示数据，并非真实用户信息）。</p>
+  <p><a href="/member/">返回会员中心</a></p>
+</body>
+</html>
+"""
+
 
 def _encode(value: str | bytes) -> bytes:
     return value.encode("utf-8") if isinstance(value, str) else value
@@ -166,6 +209,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 保持测试输出干净；需要日志时设置 DEMO_LOG=1
         if os.environ.get("DEMO_LOG"):
             super().log_message(fmt, *args)
+
+    def _cookie_map(self) -> dict[str, str]:
+        cookies: dict[str, str] = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                key, value = part.split("=", 1)
+                if key.strip():
+                    cookies[key.strip()] = value.strip()
+        return cookies
 
     def _send(self, status: int, body: str | bytes, ctype: str = "text/html; charset=utf-8",
               extra_headers: list[tuple[str, str]] | None = None) -> None:
@@ -263,6 +315,24 @@ class Handler(BaseHTTPRequestHandler):
                 "</urlset>"
             )
             self._send(200, body, "application/xml; charset=utf-8")
+            return
+        if path == "/member-login.html":
+            if self._cookie_map().get("MEMBER_SESSION") == "demo-member-token":
+                self._send(302, "", "text/plain; charset=utf-8", extra_headers=[("Location", "/member/")])
+                return
+            self._send(200, MEMBER_LOGIN_HTML, extra_headers=[("Set-Cookie", "PRELOGIN=1; Path=/")])
+            return
+        if path == "/member/":
+            if self._cookie_map().get("MEMBER_SESSION") != "demo-member-token":
+                self._send(302, "", "text/plain; charset=utf-8", extra_headers=[("Location", "/member-login.html")])
+                return
+            self._send(200, MEMBER_HOME_HTML)
+            return
+        if path == "/member/profile.html":
+            if self._cookie_map().get("MEMBER_SESSION") != "demo-member-token":
+                self._send(302, "", "text/plain; charset=utf-8", extra_headers=[("Location", "/member-login.html")])
+                return
+            self._send(200, MEMBER_PROFILE_HTML)
             return
         if path == "/cookie-redirect":
             self._send(302, "", "text/plain; charset=utf-8", extra_headers=[
@@ -412,10 +482,27 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, "TRACE demo", "text/plain; charset=utf-8")
 
     def do_POST(self):  # noqa: N802
-        # 演示端点不保存任何数据，确保扫描器（只读请求）不会改变站点状态
+        # 除演示用登录端点外，其余 POST 端点都不保存任何数据
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(min(length, 1_000_000))
+        raw = self.rfile.read(min(length, 1_000_000)) if length else b""
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/member-login":
+            form = urllib.parse.parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
+            cookies = self._cookie_map()
+            valid = (
+                cookies.get("PRELOGIN") == "1"
+                and form.get("csrf_token", [""])[0] == "demo-csrf-token"
+                and form.get("email", [""])[0] == "demo@example.invalid"
+                and form.get("password", [""])[0] == "demo-pass-123"
+            )
+            if valid:
+                self._send(302, "", "text/plain; charset=utf-8", extra_headers=[
+                    ("Location", "/member/"),
+                    ("Set-Cookie", "MEMBER_SESSION=demo-member-token; Path=/; HttpOnly; SameSite=Lax"),
+                ])
+            else:
+                self._send(401, MEMBER_LOGIN_HTML, extra_headers=[("Set-Cookie", "PRELOGIN=1; Path=/")])
+            return
         self._send(200, "<!DOCTYPE html><html><body>Demo: 数据未保存。</body></html>")
 
     do_PUT = do_POST  # noqa: N815

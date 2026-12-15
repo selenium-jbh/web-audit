@@ -324,14 +324,19 @@ def render_html_report(report: AuditReport) -> str:
                             "Source Map 可访问性等在线探测未执行，结论仅基于 HAR 录制内容。")
     else:
         static_notes.append("在线扫描默认只使用 GET 请求与一次 OPTIONS 方法探测（用于查看 Allow 响应头），"
-                            "不发送 TRACE/PUT/DELETE/PATCH，不提交表单、不执行攻击载荷、不修改目标数据。")
+                            "不发送 TRACE/PUT/DELETE/PATCH，不执行攻击载荷、不修改目标数据。")
+        if report.meta.get("login_used"):
+            static_notes.append("本次扫描启用了账号密码登录：扫描前提交了一次登录表单（POST），"
+                                "后续请求携带由该登录获得的会话 Cookie；账号密码不会写入报告。")
+        else:
+            static_notes.append("本次扫描未提交任何表单。")
         if report.meta.get("active_probe"):
             static_notes.append("已启用低影响主动探测（最多 8 个参数、32 次 GET）：惰性标签编码回显、"
                                 "单引号数据库报错回显与开放重定向检查；不注入可执行脚本，不做写操作，"
                                 "开放重定向只读取 Location 响应头、不跟随到站外。")
     static_notes.append("抓取范围限于目标主机（可选包含同一根域名的子域名），单线程并遵守请求间隔；不会扫描站外主机。")
-    static_notes.append("未覆盖登录后深度业务逻辑、权限越权、SQL 注入/命令注入等需要人工验证或主动利用的问题；"
-                        "可在授权范围内通过 Cookie/请求头提供会话后扩大覆盖。")
+    static_notes.append("未覆盖深度业务逻辑、权限越权、SQL 注入/命令注入等需要人工验证或主动利用的问题；"
+                        "可通过账号登录、Cookie/请求头或登录后的 HAR 文件扩大登录后覆盖范围。")
     static_notes.append("自动检测可能存在误报或漏报，请按“位置/证据”人工复核后再处置，并结合人工安全评估。")
 
     def list_html(items: list[str]) -> str:

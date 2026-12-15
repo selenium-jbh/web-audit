@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import datetime
+import email.utils
 import gzip
 import json
 import re
@@ -22,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Web Audit"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 ROOT_DIR = Path(__file__).resolve().parent
 RULES_DIR = ROOT_DIR / "rules"
 DEFAULT_OUT_DIR = ROOT_DIR / "reports"
@@ -82,6 +84,10 @@ class TargetUnreachable(Exception):
     """目标不可达或目标地址无效。"""
 
 
+class LoginFailed(Exception):
+    """账号登录失败（用于需要登录的扫描）。"""
+
+
 @dataclass
 class ScanConfig:
     target: str = ""
@@ -99,6 +105,14 @@ class ScanConfig:
     subdomains: bool = False
     max_js: int = 12
     max_css: int = 8
+    # 账号密码登录（普通 HTML 表单）
+    login_url: str = ""
+    login_username: str = ""
+    login_password: str = ""
+    login_username_field: str = ""
+    login_password_field: str = ""
+    login_success_text: str = ""
+    login_extra_fields: dict[str, str] = field(default_factory=dict)
     scan_paths: bool = True
     cors_probe: bool = True
     verbose: bool = False
@@ -452,6 +466,8 @@ class PageParser(HTMLParser):
         self._form["inputs"].append({
             "type": typ,
             "name": (attrs.get("name") or "").strip(),
+            "value": attrs.get("value", ""),
+            "checked": "checked" in attrs,
             "autocomplete": attrs.get("autocomplete", ""),
         })
         if typ == "password":
@@ -624,11 +640,118 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class CookieJar:
+    """最小可用的 HTTP Cookie 存储：用于登录会话与普通扫描中的 Cookie 延续。"""
+
+    def __init__(self) -> None:
+        self._cookies: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    @staticmethod
+    def _default_path(path: str) -> str:
+        if not path.startswith("/"):
+            return "/"
+        if path.count("/") <= 1:
+            return "/"
+        return path.rsplit("/", 1)[0] or "/"
+
+    @staticmethod
+    def _domain_match(host: str, domain: str) -> bool:
+        host = host.lower().rstrip(".")
+        domain = domain.lower().lstrip(".").rstrip(".")
+        if not host or not domain:
+            return False
+        return host == domain or host.endswith("." + domain)
+
+    def add_from_headers(self, url: str, headers: list[tuple[str, str]]) -> None:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if not host:
+            return
+        for raw in header_values(headers, "Set-Cookie"):
+            self.add(raw, host, parts.path or "/", parts.scheme.lower())
+
+    def add(self, raw: str, host: str, request_path: str, scheme: str) -> None:
+        segments = [s.strip() for s in str(raw).split(";")]
+        if not segments or "=" not in segments[0]:
+            return
+        name, value = segments[0].split("=", 1)
+        name = name.strip()
+        if not name:
+            return
+        domain = host
+        path = self._default_path(request_path)
+        secure = False
+        expired = False
+        now = time.time()
+        for attr in segments[1:]:
+            if not attr:
+                continue
+            key, _, val = attr.partition("=")
+            key = key.strip().lower()
+            val = val.strip()
+            if key == "domain" and val:
+                candidate = val.lstrip(".").lower().rstrip(".")
+                if candidate and self._domain_match(host, candidate):
+                    domain = candidate
+            elif key == "path" and val.startswith("/"):
+                path = val
+            elif key == "secure":
+                secure = True
+            elif key == "max-age":
+                try:
+                    if int(val) <= 0:
+                        expired = True
+                except ValueError:
+                    pass
+            elif key == "expires":
+                try:
+                    dt = email.utils.parsedate_to_datetime(val)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    if dt.timestamp() <= now:
+                        expired = True
+                except Exception:
+                    pass
+        store_key = (name, domain, path)
+        if expired:
+            self._cookies.pop(store_key, None)
+            return
+        self._cookies[store_key] = {
+            "name": name, "value": value, "domain": domain, "path": path, "secure": secure,
+        }
+
+    def header_for(self, url: str, exclude_names: set[str] | None = None) -> str:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        path = parts.path or "/"
+        scheme = parts.scheme.lower()
+        exclude = {n.lower() for n in (exclude_names or set())}
+        chosen: list[dict[str, Any]] = []
+        for cookie in self._cookies.values():
+            if cookie["name"].lower() in exclude:
+                continue
+            if not self._domain_match(host, cookie["domain"]):
+                continue
+            cookie_path = cookie["path"] or "/"
+            if cookie_path.endswith("/"):
+                path_ok = path.startswith(cookie_path)
+            else:
+                path_ok = path == cookie_path or path.startswith(cookie_path + "/")
+            if not path_ok:
+                continue
+            if cookie["secure"] and scheme != "https":
+                continue
+            chosen.append(cookie)
+        chosen.sort(key=lambda c: len(c["path"] or ""), reverse=True)
+        return "; ".join(f"{c['name']}={c['value']}" for c in chosen)
+
+
 class HttpClient:
     def __init__(self, cfg: ScanConfig):
         self.cfg = cfg
         self.requests = 0
         self._last = 0.0
+        self.cookies = CookieJar()
         self._opener = self._build_opener()
 
     def _build_opener(self) -> urllib.request.OpenerDirector:
@@ -650,7 +773,7 @@ class HttpClient:
             raise ScanCancelled()
 
     def request(self, url: str, headers: dict[str, str] | None = None, max_bytes: int = TEXT_MAX_BYTES,
-                method: str = "GET", read_body: bool = True) -> FetchResult:
+                method: str = "GET", read_body: bool = True, data: bytes | str | None = None) -> FetchResult:
         self._check_cancel()
         if self.requests >= self.cfg.max_requests:
             raise BudgetExhausted()
@@ -667,13 +790,31 @@ class HttpClient:
         }
         for k, v in (self.cfg.extra_headers or {}).items():
             hdrs[k] = v
+        jar_cookie = self.cookies.header_for(url)
+        jar_names = {
+            part.split("=", 1)[0].strip()
+            for part in jar_cookie.split(";")
+            if "=" in part
+        }
+        manual_parts: list[str] = []
         if self.cfg.cookie:
-            hdrs["Cookie"] = self.cfg.cookie
+            for item in self.cfg.cookie.split(";"):
+                pair = item.strip()
+                if not pair:
+                    continue
+                cookie_name = pair.split("=", 1)[0].strip()
+                if cookie_name and cookie_name not in jar_names:
+                    manual_parts.append(pair)
+        cookie_parts = [part for part in (jar_cookie, "; ".join(manual_parts)) if part]
+        if cookie_parts:
+            hdrs["Cookie"] = "; ".join(cookie_parts)
         if headers:
             hdrs.update(headers)
+        if isinstance(data, str):
+            data = data.encode("utf-8")
 
         try:
-            req = urllib.request.Request(url, headers=hdrs, method=method)
+            req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         except Exception as exc:
             return FetchResult(url=url, final_url=url, error=f"请求构造失败：{exc}"[:240])
         start = time.monotonic()
@@ -700,9 +841,9 @@ class HttpClient:
             content_type = header_lookup(raw_headers, "Content-Type")
             if read_body and method.upper() != "HEAD":
                 try:
-                    data = resp.read(max_bytes + 1)
-                    truncated = len(data) > max_bytes
-                    body = data[:max_bytes]
+                    chunk = resp.read(max_bytes + 1)
+                    truncated = len(chunk) > max_bytes
+                    body = chunk[:max_bytes]
                 except Exception as exc:  # 响应体读取失败时保留已有信息
                     error = f"读取响应时出错：{exc}"
             encoding = header_lookup(raw_headers, "Content-Encoding").lower()
@@ -731,6 +872,11 @@ class HttpClient:
                     resp.close()
                 except Exception:
                     pass
+        if raw_headers:
+            try:
+                self.cookies.add_from_headers(url, raw_headers)
+            except Exception:
+                pass
 
         end = time.monotonic()
         self._last = end

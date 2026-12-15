@@ -3,8 +3,10 @@
 """Web Audit 扫描引擎。
 
 默认行为是只读的被动扫描：仅发送 GET 请求与一次 OPTIONS 方法探测，不提交表单、
-不执行攻击载荷、不修改目标数据。可选的 --active 模式只做低影响探测（编码回显、
-数据库报错回显与开放重定向），不会注入可执行脚本，也不执行写操作。
+不执行攻击载荷、不修改目标数据。启用 --username/--password 时会在扫描前提交一次
+普通 HTML 登录表单（POST，自动携带隐藏 CSRF 字段）以建立会话。可选的 --active
+模式只做低影响探测（编码回显、数据库报错回显与开放重定向），不会注入可执行脚本，
+也不执行写操作（登录表单除外）。
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from audit_core import (
     FetchResult,
     Finding,
     HttpClient,
+    LoginFailed,
     PageParser,
     ScanCancelled,
     ScanConfig,
@@ -144,8 +147,10 @@ class AuditEngine:
         self._map_fetches = 0
         self._sitemaps: list[str] = []
         self._sitemap_links: list[str] = []
+        self._extra_seeds: list[str] = []
         self._cookie_samples: list[tuple[str, str]] = []
         self._js_endpoints: dict[str, str] = {}
+        self._login_used = False
         for m in missing:
             self.error(f"规则文件加载失败：{m}")
 
@@ -205,6 +210,8 @@ class AuditEngine:
             self.note("达到最大请求数限制，网络探测提前结束；可调高“最大请求数”后重试。")
         except TargetUnreachable as exc:
             self.report.fatal_error = str(exc)
+        except LoginFailed as exc:
+            self.report.fatal_error = f"登录失败：{exc}"
         except Exception as exc:
             self.error(f"扫描中断：{type(exc).__name__}: {exc}")
 
@@ -228,7 +235,7 @@ class AuditEngine:
         self.emit(f"{label}…")
         try:
             func(*args)
-        except (ScanCancelled, BudgetExhausted):
+        except (ScanCancelled, BudgetExhausted, LoginFailed, TargetUnreachable):
             raise
         except Exception as exc:
             self.error(f"{label}时出错：{type(exc).__name__}: {exc}")
@@ -338,6 +345,223 @@ class AuditEngine:
         elif status == 429:
             self.note("目标返回 429（请求过多），请降低扫描速度后重试。")
 
+    def _perform_login(self) -> FetchResult:
+        """使用账号密码提交普通 HTML 登录表单，并把会话 Cookie 保存在 HttpClient 中。"""
+        if not self.cfg.login_username or not self.cfg.login_password:
+            raise LoginFailed("账号和密码需要同时提供。")
+        base_for_login = self.final_url or self._target
+        if self.cfg.login_url.strip():
+            login_url = normalize_url(base_for_login, self.cfg.login_url.strip())
+        else:
+            login_url = base_for_login
+        if not login_url:
+            raise LoginFailed("登录页地址无效。")
+        login_host = host_of(login_url)
+        if not self.in_scope(login_url):
+            if login_host and (
+                suffix_related(login_host, self.root_domain) or suffix_related(login_host, self.entry_host)
+            ):
+                self.scope_hosts.add(login_host)
+            else:
+                raise LoginFailed(
+                    f"登录页位于站外域名 {login_host}（常见于 SSO/第三方登录），"
+                    "账号密码表单登录无法跨站完成；请使用 Cookie/请求头或登录后的 HAR 文件。"
+                )
+
+        self.emit(f"正在打开登录页 {login_url}")
+        login_page = self._fetch_follow(login_url, allow_adopt=True)
+        if login_page.error or login_page.status == 0:
+            raise LoginFailed(f"访问登录页失败：{login_page.error or '未知错误'}")
+        if login_page.status in REDIRECT_CODES:
+            raise LoginFailed("登录页发生了未被跟随的重定向，请确认登录页地址是否可达。")
+        page_url = login_page.final_url or login_url
+        if not self.in_scope(page_url):
+            raise LoginFailed("登录页重定向到了站外域名，请使用 Cookie/请求头或 HAR 文件方式。")
+        parser = PageParser(page_url)
+        try:
+            parser.feed(login_page.decoded_text())
+        except Exception as exc:
+            raise LoginFailed(f"登录页解析失败：{type(exc).__name__}: {exc}")
+
+        forms = [form for form in parser.forms if form.get("has_password")]
+        if not forms:
+            raise LoginFailed(
+                "登录页中没有找到密码输入框。若站点使用纯前端渲染、扫码、验证码或 SSO 登录，"
+                "请先手动登录，再使用 Cookie/请求头或 HAR 文件扫描。"
+            )
+
+        def form_score(form: dict) -> int:
+            inputs = form.get("inputs") or []
+            password_count = sum(1 for item in inputs if str(item.get("type") or "").lower() == "password")
+            score = 2 if password_count == 1 else 0
+            attrs = form.get("attrs") or {}
+            identity = " ".join(
+                str(attrs.get(key) or "") for key in ("id", "name", "class")  # action 单独检查
+            ).lower() + " " + str(form.get("action_raw") or "").lower()
+            if re.search(r"login|sign-?in|session|auth|account", identity):
+                score += 2
+            return score
+
+        form = max(forms, key=form_score)
+        inputs = form.get("inputs") or []
+        password_input = None
+        if self.cfg.login_password_field:
+            password_input = next(
+                (
+                    item for item in inputs
+                    if str(item.get("type") or "").lower() == "password"
+                    and item.get("name") == self.cfg.login_password_field
+                ),
+                None,
+            )
+            if password_input is None:
+                raise LoginFailed(f"登录表单中未找到密码字段：{self.cfg.login_password_field}")
+        if password_input is None:
+            password_input = next(
+                (item for item in inputs if str(item.get("type") or "").lower() == "password" and item.get("name")),
+                None,
+            )
+        if password_input is None:
+            raise LoginFailed("登录表单的密码输入框缺少 name 属性，无法自动填写。")
+
+        username_input = None
+        if self.cfg.login_username_field:
+            username_input = next(
+                (item for item in inputs if item.get("name") == self.cfg.login_username_field), None
+            )
+            if username_input is None:
+                raise LoginFailed(f"登录表单中未找到用户名字段：{self.cfg.login_username_field}")
+        if username_input is None:
+            candidates = [
+                item for item in inputs
+                if item.get("name")
+                and item is not password_input
+                and str(item.get("type") or "text").lower() in ("text", "email", "tel")
+            ]
+            prefer = re.compile(r"(?i)(user|login|email|mail|account|uid|uname|identifier|phone|mobile)")
+            username_input = next(
+                (item for item in candidates if str(item.get("type") or "").lower() == "email"), None
+            )
+            if username_input is None:
+                username_input = next(
+                    (item for item in candidates if prefer.search(str(item.get("name") or ""))), None
+                )
+            if username_input is None and candidates:
+                username_input = candidates[0]
+        if username_input is None:
+            raise LoginFailed("登录表单中未找到用户名/邮箱输入框，可使用 --username-field 指定字段名。")
+
+        form_values: dict[str, str] = {}
+        for item in inputs:
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            input_type = str(item.get("type") or "text").lower()
+            if input_type in ("submit", "button", "image", "reset", "file"):
+                continue
+            if input_type in ("checkbox", "radio"):
+                if item.get("checked"):
+                    form_values[name] = str(item.get("value") or "on")
+                continue
+            form_values[name] = str(item.get("value") or "")
+        form_values[str(username_input.get("name"))] = self.cfg.login_username
+        form_values[str(password_input.get("name"))] = self.cfg.login_password
+        for extra_name, extra_value in (self.cfg.login_extra_fields or {}).items():
+            if str(extra_name).strip():
+                form_values[str(extra_name).strip()] = str(extra_value)
+
+        action_raw = str(form.get("action_raw") or "").strip()
+        if action_raw.lower().startswith(("javascript:", "data:")):
+            raise LoginFailed("登录表单的 action 不是普通 HTTP 地址。")
+        action_url = normalize_url(page_url, action_raw) if action_raw else page_url
+        if not action_url:
+            raise LoginFailed("登录表单的 action 地址无效。")
+        if not self.in_scope(action_url):
+            raise LoginFailed("登录表单提交到站外地址（常见于 SSO 登录），请使用 Cookie/请求头或 HAR 方式。")
+        method = str(form.get("method") or "GET").upper()
+        if method != "POST":
+            raise LoginFailed(
+                "登录表单没有使用 POST 方法（method=GET）；为避免密码出现在 URL、日志和浏览器历史中，"
+                "自动登录已停止。请修正站点或改用 Cookie/请求头或 HAR 文件。"
+            )
+
+        encoded = urllib.parse.urlencode(list(form_values.items()), doseq=True).encode("utf-8")
+        submit_headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": page_url,
+            "Origin": origin_of(page_url),
+        }
+        current_url = action_url
+        current_method = "POST"
+        current_data: bytes | None = encoded
+        response: FetchResult | None = None
+        for _ in range(8):
+            self.emit("提交登录表单…")
+            res = self.http.request(
+                current_url, headers=submit_headers, method=current_method,
+                data=current_data, max_bytes=PAGE_MAX_BYTES,
+            )
+            self._capture_cookies(current_url, res)
+            if res.error:
+                raise LoginFailed(f"提交登录表单失败：{res.error}")
+            if res.status in REDIRECT_CODES:
+                location = header_lookup(res.headers, "Location").strip()
+                if not location:
+                    response = res
+                    break
+                nxt = normalize_url(current_url, location)
+                if not nxt:
+                    raise LoginFailed("登录提交后的重定向地址无效。")
+                if not self.in_scope(nxt):
+                    raise LoginFailed(
+                        "登录提交后重定向到了站外地址（常见于 SSO/单点登录），"
+                        "请使用 Cookie/请求头或登录后的 HAR 文件扫描。"
+                    )
+                if res.status in (307, 308):
+                    current_method, current_data = "POST", current_data
+                else:
+                    current_method, current_data = "GET", None
+                current_url = nxt
+                continue
+            response = res
+            break
+        if response is None:
+            raise LoginFailed("登录表单提交后重定向次数过多，未获得最终响应。")
+        response.final_url = current_url
+
+        if response.status in (401, 403):
+            raise LoginFailed(
+                f"登录请求被拒绝（HTTP {response.status}），请检查账号密码、验证码、二次验证或 IP 白名单。"
+            )
+        if response.status >= 400:
+            raise LoginFailed(f"登录后的落地页返回 HTTP {response.status}。")
+
+        text = decode_body(
+            response.body, response.content_type or header_lookup(response.headers, "Content-Type")
+        )
+        success_text = self.cfg.login_success_text
+        if success_text:
+            if success_text not in text:
+                raise LoginFailed("登录后未在响应中找到指定的成功标志文本（login_success_text）。")
+        else:
+            content_type = (response.content_type or "").lower()
+            is_html = "html" in content_type or text[:500].lstrip().lower().startswith(("<!doctype html", "<html"))
+            if is_html:
+                post_parser = PageParser(current_url)
+                try:
+                    post_parser.feed(text)
+                except Exception:
+                    post_parser = None
+                if post_parser is not None and any(form.get("has_password") for form in post_parser.forms):
+                    raise LoginFailed(
+                        "登录后页面仍然包含密码输入框，可能账号密码不正确，或登录还需要验证码/二次验证。"
+                    )
+
+        self._login_used = True
+        self.note(f"已使用账号密码完成表单登录（登录页：{page_url}）。")
+        self.emit("登录成功")
+        return response
+
     def _add_doc(self, res: FetchResult, text_override: str | None = None) -> Document | None:
         if res.status in REDIRECT_CODES or res.status == 0:
             return None
@@ -402,7 +626,6 @@ class AuditEngine:
                 )
                 return
             raise TargetUnreachable(f"目标无法访问：{err}")
-        self._record_redirects(entry.redirect_chain)
         if entry.status in REDIRECT_CODES:
             loc = header_lookup(entry.headers, "Location") or "未知"
             raise TargetUnreachable(f"目标发生了未被跟随的重定向（Location: {loc}），可能跳转到站外域名。")
@@ -414,6 +637,30 @@ class AuditEngine:
             self.root_domain = base_domain(final_host)
         self._maybe_waf(entry)
 
+        wants_login = bool(self.cfg.login_username or self.cfg.login_password)
+        if wants_login:
+            login_response = self._perform_login()
+            landing_url = login_response.final_url or ""
+            if landing_url and self.in_scope(landing_url):
+                self._extra_seeds.append(landing_url)
+            self.emit("登录成功，正在使用登录会话重新获取入口页面…")
+            re_entry = self._fetch_follow(target, allow_adopt=True)
+            if not re_entry.error and re_entry.status and re_entry.status not in REDIRECT_CODES:
+                entry = re_entry
+                self.note("登录后已使用会话重新获取入口页面。")
+            else:
+                reason = re_entry.error or f"HTTP {re_entry.status}"
+                self.note(f"登录成功，但重新获取入口页面失败（{reason}）；将使用登录后的落地页继续扫描。")
+                if login_response.status and login_response.status not in REDIRECT_CODES:
+                    entry = login_response
+            self.final_url = entry.final_url or target
+            self.report.final_url = self.final_url
+            final_host = host_of(self.final_url)
+            if final_host:
+                self.scope_hosts.add(final_host)
+                self.root_domain = base_domain(final_host)
+
+        self._record_redirects(entry.redirect_chain)
         entry_doc = self._add_doc(entry)
         if entry_doc is not None:
             self.main_doc = entry_doc
@@ -496,6 +743,8 @@ class AuditEngine:
         if entry_doc is not None and entry_doc.kind == "html":
             collect(entry_doc, 1)
         for link in self._sitemap_links:
+            enqueue_page(link, 1)
+        for link in self._extra_seeds:
             enqueue_page(link, 1)
 
         while queue:
@@ -2255,6 +2504,7 @@ class AuditEngine:
             "max_requests": self.cfg.max_requests,
             "max_css": self.cfg.max_css,
             "insecure_tls": bool(self.cfg.insecure),
+            "login_used": bool(self._login_used),
         })
         if not rep.fatal_error and not rep.findings:
             self.note("本次自动检测未发现可确认的问题。自动扫描覆盖范围有限，建议结合人工复核与更深度的授权测试。")

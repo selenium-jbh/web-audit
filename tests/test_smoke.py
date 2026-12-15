@@ -136,6 +136,45 @@ class WebAuditSmokeTest(unittest.TestCase):
         self.assertEqual(data["summary"]["total_findings"], len(report.findings))
         self.assertIn("counts", data["summary"])
 
+    def test_account_login_and_authenticated_crawl(self) -> None:
+        cfg = ScanConfig(
+            target=self.base + "member/",
+            login_username="demo@example.invalid",
+            login_password="demo-pass-123",
+            max_pages=10,
+            max_depth=2,
+            max_requests=120,
+            delay=0.0,
+            timeout=5.0,
+            scan_paths=False,
+            cors_probe=False,
+            out_dir=tempfile.gettempdir(),
+        )
+        report = AuditEngine(cfg).run()
+        self.assertEqual(report.fatal_error, "")
+        self.assertTrue(report.meta.get("login_used"))
+        self.assertTrue(any("登录" in note for note in report.notes))
+        self.assertIn(self.base + "member/", report.scanned_urls)
+        self.assertIn(self.base + "member/profile.html", report.scanned_urls)
+        self.assertGreaterEqual(report.pages_scanned, 2)
+
+    def test_account_login_failure_is_fatal(self) -> None:
+        cfg = ScanConfig(
+            target=self.base + "member/",
+            login_url=self.base + "member-login.html",
+            login_username="demo@example.invalid",
+            login_password="wrong-password",
+            max_pages=5,
+            max_requests=30,
+            delay=0.0,
+            timeout=5.0,
+            scan_paths=False,
+            cors_probe=False,
+        )
+        report = AuditEngine(cfg).run()
+        self.assertIn("登录失败", report.fatal_error)
+        self.assertEqual(report.pages_scanned, 0)
+
     def test_save_reports(self) -> None:
         report, _ = self._live_report(active=False, max_pages=6, max_requests=200)
         with tempfile.TemporaryDirectory() as tmp:

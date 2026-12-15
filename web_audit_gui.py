@@ -52,8 +52,8 @@ class AuditApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} {VERSION} · 本地 Web 安全体检")
-        self.geometry("1040x800")
-        self.minsize(920, 700)
+        self.geometry("1040x880")
+        self.minsize(920, 760)
         self.configure(bg=BG)
 
         ui_family = _pick_family(self, [
@@ -85,7 +85,7 @@ class AuditApp(tk.Tk):
         self._build_bottom()
         self._append_log("Web Audit 已就绪。输入网址后点击“开始体检”，扫描在本机执行。", "ok")
         self._append_log(
-            "默认只读：仅使用 GET 请求与一次 OPTIONS 方法探测，不提交表单、不执行攻击载荷；"
+            "默认只读：仅使用 GET 请求与一次 OPTIONS 方法探测；填写“账号登录”后会在扫描前提交一次登录表单。"
             "勾选“低影响主动探测”后额外进行编码回显、数据库报错回显与开放重定向的低影响探测。",
             "dim",
         )
@@ -237,12 +237,43 @@ class AuditApp(tk.Tk):
             row=8, column=0, sticky="ew"
         )
 
+        tk.Label(
+            inner, text="账号登录（可选；填写用户名和密码后，扫描前会自动提交普通 HTML 登录表单）",
+            bg=CARD, fg=MUTED, font=self.small_font,
+        ).grid(row=9, column=0, sticky="w", pady=(10, 2))
+        login_row = tk.Frame(inner, bg=CARD)
+        login_row.grid(row=10, column=0, sticky="ew")
+        login_row.columnconfigure(0, weight=2)
+        login_row.columnconfigure(1, weight=1)
+        login_row.columnconfigure(2, weight=1)
+        self.login_url_var = tk.StringVar(value="")
+        self.username_var = tk.StringVar(value="")
+        self.password_var = tk.StringVar(value="")
+        login_fields = [
+            ("登录页地址（留空使用目标首页）", self.login_url_var, False),
+            ("用户名", self.username_var, False),
+            ("密码", self.password_var, True),
+        ]
+        for idx, (label_text, var, is_password) in enumerate(login_fields):
+            col = tk.Frame(login_row, bg=CARD)
+            col.grid(row=0, column=idx, sticky="ew", padx=(0, 10 if idx < 2 else 0))
+            tk.Label(col, text=label_text, bg=CARD, fg=MUTED, font=self.small_font).pack(anchor="w")
+            entry = ttk.Entry(
+                col, textvariable=var, font=self.ui_font, show="*" if is_password else "",
+            )
+            entry.pack(fill="x", pady=(2, 0))
+        tk.Label(
+            inner,
+            text="仅用于普通 HTML 表单（自动识别字段并携带隐藏 CSRF 字段）；扫码、验证码、SSO 登录请改用 Cookie、请求头或 HAR。",
+            bg=CARD, fg=MUTED, font=self.small_font,
+        ).grid(row=11, column=0, sticky="w", pady=(4, 0))
+
         actions = tk.Frame(inner, bg=CARD)
-        actions.grid(row=9, column=0, sticky="ew", pady=(12, 0))
+        actions.grid(row=12, column=0, sticky="ew", pady=(12, 0))
         self.start_online_btn = self._primary_button(actions, "开始体检", self._start_live)
         self.start_online_btn.pack(side="left")
         tk.Label(
-            actions, text="默认只读：不提交表单、不执行攻击载荷；报告完全保存在本机",
+            actions, text="默认只读；启用账号登录时仅提交登录表单；报告完全保存在本机",
             bg=CARD, fg=MUTED, font=self.small_font,
         ).pack(side="right")
 
@@ -453,6 +484,18 @@ class AuditApp(tk.Tk):
         except ValueError:
             messagebox.showwarning("参数格式有误", "最大页面数、深度、最大请求数需为整数，请求间隔需为数字。")
             return
+        login_url = self.login_url_var.get().strip()
+        username = self.username_var.get().strip()
+        password = self.password_var.get()
+        if login_url and not (username and password):
+            messagebox.showwarning(
+                "账号登录信息不完整",
+                "填写了登录页地址时，需要同时填写用户名和密码；如果不使用账号登录，请清空登录页地址。",
+            )
+            return
+        if bool(username) != bool(password):
+            messagebox.showwarning("账号登录信息不完整", "账号登录需要同时填写用户名和密码。")
+            return
         cfg = ScanConfig(
             target=url,
             max_pages=max_pages,
@@ -462,6 +505,9 @@ class AuditApp(tk.Tk):
             timeout=10.0,
             cookie=self.cookie_var.get().strip(),
             extra_headers=self._parse_headers(self.headers_var.get()),
+            login_url=login_url,
+            login_username=username,
+            login_password=password,
             insecure=bool(self.insecure_var.get()),
             active=bool(self.active_var.get()),
             subdomains=bool(self.subdomains_var.get()),

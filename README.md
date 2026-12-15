@@ -1,13 +1,14 @@
 # Web Audit — 本地 Web 安全体检工具
 
 一个**打开即用、完全在本机运行**的网站安全体检工具（独立桌面程序，不是 DSH 插件）。
-默认只读扫描：只使用 `GET` 与一次 `OPTIONS` 方法探测，不提交表单、不执行攻击载荷、不修改目标数据，
-只告诉你**问题在哪、有什么危害、该怎么改**。
+默认只读扫描：只使用 `GET` 与一次 `OPTIONS` 方法探测，不执行攻击载荷、不修改目标数据，也不提交表单
+（显式填写账号密码时除外）。它只告诉你**问题在哪、有什么危害、该怎么改**。填写账号密码后，工具会在
+扫描前提交一次普通 HTML 登录表单，并携带登录会话继续检测需要登录后才能访问的页面。
 
 - 图形界面 + 命令行两种用法；仅依赖 Python 标准库（含自带的 tkinter），**不需要 pip 安装任何东西**
 - 默认只访问目标主机；不向外部服务上传数据；离线也能分析浏览器录制的 HAR 文件
 - 输出单文件、可离线打开的 **HTML 报告**（按严重程度筛选、搜索、风险评分）和 **JSON**
-- 版本 1.2.0 检测范围覆盖 HTTPS/TLS、安全响应头（含全站多页面一致性）、Cookie、表单、混合内容（页面与 CSS）、
+- 版本 1.3.0 检测范围覆盖 HTTPS/TLS、安全响应头（含全站多页面一致性）、Cookie、表单、混合内容（页面与 CSS）、
   敏感文件暴露（41 条规则）、CORS、旧版前端组件、硬编码凭据、Source Map、目录列表、调试错误信息、
   HTTP 方法暴露、JS 接口线索、登录页缓存策略等
 
@@ -28,7 +29,8 @@
 ### 方式一：图形界面（推荐）
 
 1. 双击 **`启动扫描器.bat`**（或命令行执行 `python web_audit_gui.py`）。
-2. 在“在线体检”标签输入网址（如 `https://example.com`），按需调整选项，点击 **开始体检**。
+2. 在“在线体检”标签输入网址（如 `https://example.com`）；需要登录时填写“账号登录”区域的登录页地址、
+   用户名和密码（登录页留空时尝试使用目标入口页上的登录表单），按需调整其它选项，点击 **开始体检**。
 3. 扫描完成后会**自动在浏览器打开 HTML 报告**；报告同时保存在 `reports/` 目录。
 
 “离线 HAR 分析”标签：选择 `.har` 文件后点击“开始离线分析”，全程不访问网络。
@@ -40,7 +42,17 @@
 然后扫描 http://127.0.0.1:8765/
 ```
 
-演示报告可直接查看：[examples/sample-report.html](examples/sample-report.html)。
+演示站点还带有一个需要登录的会员区，用于验证账号密码登录：
+
+```text
+目标地址：http://127.0.0.1:8765/member/
+登录页面：http://127.0.0.1:8765/member-login.html
+用户名：demo@example.invalid
+密码：demo-pass-123
+```
+
+以上均为仅用于本地测试的合成账号。演示报告可直接查看：
+[examples/sample-report.html](examples/sample-report.html)。
 
 ### 方式二：命令行
 
@@ -57,9 +69,49 @@ python web_audit.py --har demo/demo.har
 # 扫描需要登录的页面：提供 Cookie 或请求头
 python web_audit.py https://example.com --cookie "SESSION=xxxx" --header "Authorization: Bearer xxxx"
 
+# 账号密码登录（密码从标准输入读取 / 交互输入，不写入命令行历史）
+python web_audit.py https://example.com/member/ --login-url https://example.com/login --username alice --password-stdin
+
 # 本地演示站点
 python web_audit.py http://127.0.0.1:8765/ --active --delay 0
+
+# 本地演示站点的会员区（提示输入密码时输入 demo-pass-123）
+python web_audit.py http://127.0.0.1:8765/member/ --login-url http://127.0.0.1:8765/member-login.html --username demo@example.invalid --password-stdin --delay 0
 ```
+
+---
+
+## 账号密码登录
+
+提供用户名和密码后，扫描器会在正式扫描前完成一次普通表单登录：
+
+1. 获取登录页（`--login-url`，留空时使用目标入口页的最终地址）；
+2. 解析页面中包含密码输入框的 `<form>`，自动识别用户名/邮箱与密码字段；
+3. 带上表单里的隐藏字段（例如 CSRF 令牌），使用表单的 `action` 与 `POST` 方法提交；
+4. 跟随同范围内的登录跳转，把服务器返回的 `Set-Cookie` 保存到内存 Cookie 会话；
+5. 使用该会话重新获取入口页，然后继续抓取与检测需要登录的页面；登录后的落地页也会作为抓取入口之一。
+
+- **图形界面**：填写“账号登录”区域的登录页地址（可选）、用户名、密码即可；密码输入框以掩码显示。
+- **命令行**：使用 `--username` 配合 `--password-stdin`，或在交互终端中省略密码让程序提示输入（不回显）。
+  也支持 `--password`，但它会出现在命令历史/进程参数里，不建议在共享环境使用。
+- **字段覆盖**：默认自动识别；特殊表单可用 `--username-field NAME`、`--password-field NAME` 指定字段名，
+  用 `--login-field NAME=VALUE`（可重复）补充额外字段。
+- **登录成功判断**：默认检查最终页面是否仍包含密码表单；对于 JSON 接口或特殊页面，可用
+  `--login-success-text TEXT` 指定登录成功后应出现的文本。
+- **失败会中止**：登录页打不开、找不到表单/字段、提交返回 401/403、重定向到站外域名、最终页面仍是密码表单时，
+  扫描会带着明确原因中止（命令行退出码 2），避免把未登录的页面误当作登录后结果。
+- **账号安全**：账号密码只保存在本次运行的内存中，不写入报告、日志或配置文件；命令行输出和日志不会打印密码或表单字段。
+  仍然建议在测试账号上使用，并优先通过 `--password-stdin` / 图形界面输入。
+
+**自动登录的边界**：当前支持普通的 HTML 表单登录（POST，可携带隐藏字段与 Cookie）；以下情况需要先手动登录，
+再用 `--cookie` / `--header` 或登录后的 HAR 文件扫描：
+
+- 纯 JavaScript 渲染、前端调用 JSON 接口登录，或表单在页面加载后被脚本改写；
+- 图形验证码、短信/邮箱验证码、扫码登录、双因素认证；
+- 登录页位于站外域名或跳转到外部 SSO（Google、企业微信等）；
+- 使用 GET 提交密码的表单（为避免密码进入 URL 与日志，工具会停止并提示）。
+
+---
 
 ---
 
@@ -95,7 +147,8 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 ## 安全设计与扫描边界
 
 - **默认只读**：只发送 `GET` 请求，并向站点根路径发送 **一次 `OPTIONS`** 用于查看 `Allow` 响应头；
-  不发送 TRACE/PUT/DELETE/PATCH，不提交表单、不执行攻击载荷、不做口令爆破、不修改目标数据。
+  不发送 TRACE/PUT/DELETE/PATCH，不执行攻击载荷、不做口令爆破、不修改目标数据。
+  唯一的表单提交是显式填写账号密码后的**一次登录 POST**（只使用你提供的账号，不尝试其它口令，失败即停止）。
 - **主动探测是显式选项**（`--active` / 图形界面勾选）：最多 8 个参数、32 次请求，全部是 `GET`：
   1. **编码回显探测**：参数值替换为“随机标记 + 惰性自定义标签 `<wa-probe x="…">`”，
      只观察是否原样出现在 HTML 中（不注入 `<script>`、不执行脚本）；
@@ -127,7 +180,9 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
   恶意代码。这类问题需要服务器文件完整性校验、日志审计、EDR/杀毒和人工取证。工具可以发现
   常被用于入侵的暴露面（备份、源码、密钥、调试页面、旧组件等），但不等于“病毒扫描”；
 - 不执行 JavaScript（不会渲染 SPA 动态生成的内容）；不解析内联 `style` 属性中的 `url()`、WebSocket 等；
-- 登录后才能访问的页面需通过 `--cookie` / `--header` 提供会话；不处理登录流程与验证码；
+- 账号登录只覆盖普通 HTML 表单（POST、可含隐藏 CSRF 字段）与内存 Cookie 会话；JavaScript 渲染登录、验证码、
+  扫码、双因素认证、外部 SSO 等需要先手动登录，再通过 `--cookie` / `--header` 或 HAR 文件扫描；
+- 登录后深度业务逻辑、越权/多角色对比、登录流程本身的漏洞（如会话固定、JWT 校验缺陷）仍需人工测试；
 - 自动规则存在误报与漏报（例如 CSRF 启发式、旧组件版本、注释/JS 中的“密钥”可能只是示例值、
   `Allow` 列出写方法不代表一定未授权）；报告里每条都带“证据”和“置信度”，请人工复核；
 - HAR 模式只能基于录制内容分析：TLS、CORS、敏感文件探测、OPTIONS、Source Map 可访问性等在线检查不会执行。
@@ -163,6 +218,8 @@ python web_audit.py http://127.0.0.1:8765/ --active --delay 0
 | 包含同根域名的子域名 | 允许抓取同一根域名下的子域名 |
 | Cookie | 附加 `Cookie` 请求头 |
 | 附加请求头 | 多个用分号分隔，如 `Authorization: Bearer xxx; X-Token: yyy` |
+| 登录页地址 | 可选；如 `https://example.com/login`。留空时尝试使用目标入口页上的密码表单 |
+| 用户名 / 密码 | 填写后会先自动提交一次普通 HTML 登录表单；密码以掩码显示，只保存在内存中 |
 
 底部“停止扫描”会在当前请求结束后停止，已收集到的结果仍会生成报告。
 “完成后自动打开报告”默认开启；可在底部取消勾选。报告输出目录固定为工具目录下的 `reports/`。
@@ -186,6 +243,14 @@ python web_audit.py [target] [选项]
 | `--active` | 关 | 启用低影响主动探测（编码回显 / 数据库报错回显 / 开放重定向） |
 | `--cookie TEXT` | 空 | 附加 Cookie 请求头 |
 | `--header "Name: Value"` | 可重复 | 附加请求头 |
+| `--login-url URL` | 空 | 登录页地址；留空时使用目标入口页（需包含密码表单） |
+| `--username TEXT` | 空 | 登录用户名/邮箱 |
+| `--password TEXT` | — | 登录密码（不推荐；优先用 `--password-stdin` 或交互输入） |
+| `--password-stdin` | — | 从标准输入读取一行作为登录密码 |
+| `--username-field NAME` | 自动识别 | 用户名输入框的 `name` |
+| `--password-field NAME` | 自动识别 | 密码输入框的 `name` |
+| `--login-success-text TEXT` | 空 | 登录成功后响应中应出现的标志文本 |
+| `--login-field NAME=VALUE` | 可重复 | 附加登录表单字段 |
 | `--proxy URL` | 环境代理 | HTTP(S) 代理，如 `http://127.0.0.1:8080` |
 | `--insecure` | 关 | 忽略 TLS 证书校验错误（自签名环境） |
 | `--subdomains` | 关 | 允许同根域名子域名 |
@@ -202,7 +267,7 @@ python web_audit.py [target] [选项]
 | `--no-color` / `--quiet` | — | 关闭终端颜色 / 不显示进度 |
 | `--version` | — | 版本号 |
 
-退出码：`0` 扫描完成；`2` 目标无法访问或 `--har` 文件无效。
+退出码：`0` 扫描完成；`2` 目标无法访问、账号登录失败或 `--har` 文件无效。
 
 示例：
 
@@ -301,7 +366,7 @@ web-audit/
 │  ├─ make_har.py            # 生成 demo.har 与 synthetic.har
 │  ├─ demo.har / synthetic.har
 ├─ tests/
-│  ├─ test_smoke.py          # 自动化测试（标准库 unittest，9 项）
+│  ├─ test_smoke.py          # 自动化测试（标准库 unittest，11 项）
 │  ├─ tls_cert.pem / tls_key.pem  # 仅用于本地 HTTPS 测试的自签名证书
 │  └─ gui_smoke.py           # 图形界面冒烟测试（需要图形环境 + 演示站点）
 ├─ examples/
@@ -332,7 +397,8 @@ python tests/gui_smoke.py
 python demo/make_har.py
 ```
 
-测试覆盖：在线扫描的抓取与全部新增规则、规则正则样例、状态变更类 URL 跳过、
+测试覆盖：账号密码登录成功（含 CSRF 隐藏字段、Cookie 会话延续与登录后页面抓取）、登录失败中止、
+在线扫描的抓取与全部新增规则、规则正则样例、状态变更类 URL 跳过、
 HAR 离线性（requests=0）、示例 HAR 分析、TLS 证书校验失败与 `--insecure` 续扫、
 取消事件、无效目标、报告生成与保存。
 开发与验证环境：Windows 11 + Python 3.14（标准库）。代码按 Python 3.9+ 语法编写，
@@ -343,6 +409,11 @@ HAR 离线性（requests=0）、示例 HAR 分析、TLS 证书校验失败与 `-
 
 ### 更新记录
 
+- **1.3.0**：新增**账号密码登录**：支持普通 HTML 表单（自动识别字段、携带隐藏 CSRF 字段、提交 POST、
+  跟随登录跳转、保存 Cookie 会话并重新抓取入口页），支持命令行 `--username` / `--password-stdin` /
+  `--login-url` / 字段覆盖 / 成功文本，以及图形界面“账号登录”区域；登录失败会中止并给出原因。
+  增加内存 Cookie 会话（同时用于重定向/登录过程中的 Cookie 延续）与登录成功/失败自动化测试（共 11 项）。
+  新增登录后重新抓取入口页、登录落地页抓取与相关安全说明。
 - **1.2.0**：以 **MIT License** 开源并公开仓库；README 增补“自动检测覆盖不到的部分”与
   “结果真实性与置信度说明”（明确不包含杀毒/恶意代码查杀与隐蔽漏洞深度验证）；
   爬虫与主动探测增加更多状态变更类 URL 跳过词（`reset/transfer/withdraw/pay/refund/approve` 等），
