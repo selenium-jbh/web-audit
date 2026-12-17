@@ -312,7 +312,7 @@ class WebAuditSmokeTest(unittest.TestCase):
         report = AuditEngine(ScanConfig(target="ftp://example.invalid/")).run()
         self.assertNotEqual(report.fatal_error, "")
 
-    def test_https_certificate_failure_and_insecure_mode(self) -> None:
+    def test_https_certificate_fallback_and_strict_modes(self) -> None:
         class HTTPSHandler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 body = b"<!DOCTYPE html><html><head><title>HTTPS Test</title></head><body>ok</body></html>"
@@ -339,9 +339,20 @@ class WebAuditSmokeTest(unittest.TestCase):
         thread.start()
         base = f"https://127.0.0.1:{server.server_address[1]}/"
         try:
+            fallback_report = AuditEngine(ScanConfig(
+                target=base, max_pages=2, max_requests=30, delay=0.0, timeout=5.0,
+                scan_paths=False, cors_probe=False,
+            )).run()
+            self.assertEqual(fallback_report.fatal_error, "")
+            fallback_ids = {f.rule_id for f in fallback_report.findings}
+            self.assertIn("SEC-TLS-CERT", fallback_ids)
+            self.assertGreaterEqual(fallback_report.pages_scanned, 1)
+            self.assertTrue(fallback_report.meta.get("tls_fallback_used"))
+            self.assertTrue(any("自动切换为不校验证书" in note for note in fallback_report.notes))
+
             strict_report = AuditEngine(ScanConfig(
                 target=base, max_pages=2, max_requests=10, delay=0.0, timeout=5.0,
-                scan_paths=False, cors_probe=False,
+                strict_tls=True, scan_paths=False, cors_probe=False,
             )).run()
             self.assertEqual(strict_report.fatal_error, "")
             strict_ids = {f.rule_id for f in strict_report.findings}

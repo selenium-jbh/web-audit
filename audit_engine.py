@@ -151,6 +151,7 @@ class AuditEngine:
         self._cookie_samples: list[tuple[str, str]] = []
         self._js_endpoints: dict[str, str] = {}
         self._login_used = False
+        self._tls_fallback_used = False
         for m in missing:
             self.error(f"规则文件加载失败：{m}")
 
@@ -610,22 +611,40 @@ class AuditEngine:
         entry = self._fetch_follow(target, allow_adopt=True)
         if entry.status == 0:
             err = entry.error or "未知错误"
-            if "TLS 证书校验失败" in err:
-                self.final_url = target
-                self.report.final_url = target
-                self.add(
-                    "SEC-TLS-CERT", "TLS 证书校验失败（不受信任或与域名不匹配）", "high", "传输安全", target,
-                    "浏览器会拒绝信任该连接，用户可能被迫忽略警告；这也意味着攻击者有机会实施中间人攻击，读取或篡改流量。",
-                    "部署由受信任 CA 签发且域名匹配的证书，完整配置证书链，并设置证书到期监控与自动续期。",
-                    evidence=f"连接目标时 TLS 校验失败：{err}；未继续抓取页面。测试环境可使用 --insecure 后重试。",
-                    confidence="高",
-                )
+            if "TLS 证书校验失败" in err and not self.cfg.strict_tls:
+                # 安全扫描的目标经常使用自签名证书或缺少中间证书。
+                # 默认自动降级为“不校验证书的连接”继续检查，证书问题仍会在 _check_tls 中作为高危结果输出。
+                self._tls_fallback_used = True
+                self.emit("TLS 证书校验失败，自动切换为不校验证书后重试…")
                 self.note(
-                    "TLS 证书校验失败，因此未继续抓取页面。请检查证书与域名配置；"
-                    "在获得确认的测试环境中可使用 --insecure（GUI 勾选“忽略 TLS 证书错误”）继续扫描。"
+                    "入口站点的 TLS 证书校验失败，已自动切换为不校验证书的连接继续扫描；"
+                    "证书问题仍会在报告中标记为高危。需要严格校验证书时使用 --strict-tls。"
                 )
-                return
-            raise TargetUnreachable(f"目标无法访问：{err}")
+                if self.cfg.login_username or self.cfg.login_password or self.cfg.cookie:
+                    self.note(
+                        "当前配置了账号登录或 Cookie；这些信息会经由未校验证书的连接发送，"
+                        "仅在可信网络或测试环境中使用。"
+                    )
+                self.http.enable_insecure()
+                entry = self._fetch_follow(target, allow_adopt=True)
+                err = entry.error or err
+            if entry.status == 0:
+                if "TLS 证书校验失败" in err:
+                    self.final_url = target
+                    self.report.final_url = target
+                    self.add(
+                        "SEC-TLS-CERT", "TLS 证书校验失败（不受信任或与域名不匹配）", "high", "传输安全", target,
+                        "浏览器会拒绝信任该连接，用户可能被迫忽略警告；这也意味着攻击者有机会实施中间人攻击，读取或篡改流量。",
+                        "部署由受信任 CA 签发且域名匹配的证书，完整配置证书链，并设置证书到期监控与自动续期。",
+                        evidence=f"连接目标时 TLS 校验失败：{err}；严格 TLS 模式下未继续抓取页面。",
+                        confidence="高",
+                    )
+                    self.note(
+                        "TLS 证书校验失败，且启用了严格 TLS 模式（--strict-tls），因此未继续抓取页面。"
+                        "去掉 --strict-tls 后工具会自动忽略证书错误并继续扫描；也可以检查并修复证书链。"
+                    )
+                    return
+                raise TargetUnreachable(f"目标无法访问：{err}")
         if entry.status in REDIRECT_CODES:
             loc = header_lookup(entry.headers, "Location") or "未知"
             raise TargetUnreachable(f"目标发生了未被跟随的重定向（Location: {loc}），可能跳转到站外域名。")
@@ -2504,6 +2523,8 @@ class AuditEngine:
             "max_requests": self.cfg.max_requests,
             "max_css": self.cfg.max_css,
             "insecure_tls": bool(self.cfg.insecure),
+            "strict_tls": bool(self.cfg.strict_tls),
+            "tls_fallback_used": bool(self._tls_fallback_used),
             "login_used": bool(self._login_used),
         })
         if not rep.fatal_error and not rep.findings:

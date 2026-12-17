@@ -325,6 +325,9 @@ def render_html_report(report: AuditReport) -> str:
     else:
         static_notes.append("在线扫描默认只使用 GET 请求与一次 OPTIONS 方法探测（用于查看 Allow 响应头），"
                             "不发送 TRACE/PUT/DELETE/PATCH，不执行攻击载荷、不修改目标数据。")
+        if report.meta.get("tls_fallback_used"):
+            static_notes.append("入口站点的 TLS 证书校验失败，本次扫描已自动切换为不校验证书的连接继续；"
+                                "证书问题已作为高危结果列出。")
         if report.meta.get("login_used"):
             static_notes.append("本次扫描启用了账号密码登录：扫描前提交了一次登录表单（POST），"
                                 "后续请求携带由该登录获得的会话 Cookie；账号密码不会写入报告。")

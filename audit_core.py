@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Web Audit"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 ROOT_DIR = Path(__file__).resolve().parent
 RULES_DIR = ROOT_DIR / "rules"
 DEFAULT_OUT_DIR = ROOT_DIR / "reports"
@@ -101,6 +101,7 @@ class ScanConfig:
     extra_headers: dict[str, str] = field(default_factory=dict)
     proxy: str | None = None
     insecure: bool = False
+    strict_tls: bool = False
     active: bool = False
     subdomains: bool = False
     max_js: int = 12
@@ -752,11 +753,18 @@ class HttpClient:
         self.requests = 0
         self._last = 0.0
         self.cookies = CookieJar()
+        self.insecure = bool(cfg.insecure)
         self._opener = self._build_opener()
+
+    def enable_insecure(self) -> None:
+        """在遇到不受信任证书时切换为不校验证书的连接（由引擎记录警示后调用）。"""
+        if not self.insecure:
+            self.insecure = True
+            self._opener = self._build_opener()
 
     def _build_opener(self) -> urllib.request.OpenerDirector:
         ctx = ssl.create_default_context()
-        if self.cfg.insecure:
+        if self.insecure:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         handlers: list[Any] = [_NoRedirect(), urllib.request.HTTPSHandler(context=ctx)]

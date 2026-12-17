@@ -94,7 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--header", action="append", default=[], metavar="'Name: Value'",
                         help="附加请求头，可重复使用")
     parser.add_argument("--proxy", default=None, help="HTTP(S) 代理，例如 http://127.0.0.1:8080")
-    parser.add_argument("--insecure", action="store_true", help="忽略 TLS 证书校验错误（自签名测试环境）")
+    parser.add_argument("--insecure", action="store_true",
+                        help="从一开始忽略 TLS 证书校验（自签名测试环境；不报告证书问题）")
+    parser.add_argument("--strict-tls", action="store_true",
+                        help="TLS 证书校验失败时停止扫描，不自动降级继续（默认会自动忽略证书错误并继续）")
     parser.add_argument("--subdomains", action="store_true", help="允许抓取同一根域名下的子域名")
     parser.add_argument("--max-pages", type=int, default=50, help="最多抓取的 HTML 页面数（默认 50）")
     parser.add_argument("--max-depth", type=int, default=2, help="链接抓取深度（默认 2）")
@@ -225,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         login_extra_fields=login_fields,
         proxy=args.proxy,
         insecure=args.insecure,
+        strict_tls=args.strict_tls,
         active=args.active,
         subdomains=args.subdomains,
         scan_paths=not args.no_paths,
